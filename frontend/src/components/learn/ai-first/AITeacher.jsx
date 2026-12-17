@@ -6,27 +6,58 @@ import Markdown from '../../Markdown';
 
 /**
  * Extract a clean, human-readable message from an AI response.
- * The backend may occasionally return raw JSON (e.g. a legacy prompt that asks
- * the model to emit `{"message":...,"questions":[...]}`). We parse it and pull
- * out the readable text so raw JSON objects are never dumped into the chat.
+ * The backend may occasionally return raw JSON in various formats (legacy prompts,
+ * new prompts, or malformed responses). We parse it and pull out the readable
+ * text so raw JSON objects are never dumped into the chat.
  */
 function extractAiMessage(raw) {
   if (!raw) return '';
   let content = String(raw).trim();
-  if (content.startsWith('{')) {
+
+  // If it looks like JSON, try to extract the message from known fields
+  if (content.startsWith('{') || content.startsWith('[')) {
     try {
       const parsed = JSON.parse(content);
       if (parsed && typeof parsed === 'object') {
-        content =
-          parsed.message ||
-          parsed.reply ||
-          parsed.content ||
-          (typeof parsed.message === 'string' ? parsed.message : JSON.stringify(parsed));
+        // Try known message fields in priority order
+        const messageFields = [
+          'message',      // New format from teachNextTopic
+          'reply',        // Standard generateResponse format
+          'content',      // Alternative field
+          'text',         // Alternative field
+          'answer',       // Alternative field
+          'response',     // Alternative field
+          'output',       // Alternative field
+        ];
+
+        for (const field of messageFields) {
+          if (parsed[field] && typeof parsed[field] === 'string' && parsed[field].trim()) {
+            content = parsed[field].trim();
+            break;
+          }
+        }
+
+        // If no known field found, try to stringify the whole object
+        if (content.startsWith('{') || content.startsWith('[')) {
+          // Last resort: if it's an object with a single string value, use that
+          const values = Object.values(parsed);
+          const firstString = values.find(v => typeof v === 'string' && v.trim());
+          if (firstString) {
+            content = firstString.trim();
+          }
+        }
       }
     } catch {
       // Not valid JSON — keep the original string.
     }
   }
+
+  // Clean up: remove any remaining JSON wrapper artifacts
+  content = content
+    .replace(/^\{|}$/g, '')
+    .replace(/^\[|\]$/g, '')
+    .trim();
+
   return content;
 }
 

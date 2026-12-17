@@ -281,6 +281,44 @@ Respond as minified JSON on a single line. No markdown fences.
 {"message":"<your scoped answer>","state":"teaching"}`;
 }
 
+// Clean AI reply: strip any JSON wrapper artifacts so only clean text/markdown is stored
+function cleanAiReply(text) {
+  if (!text) return '';
+  let content = String(text).trim();
+
+  // If it looks like JSON, try to extract the message from known fields
+  if (content.startsWith('{') || content.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(content);
+      if (parsed && typeof parsed === 'object') {
+        const messageFields = [
+          'message', 'reply', 'content', 'text', 'answer', 'response', 'output',
+        ];
+        for (const field of messageFields) {
+          if (parsed[field] && typeof parsed[field] === 'string' && parsed[field].trim()) {
+            content = parsed[field].trim();
+            break;
+          }
+        }
+        // Fallback: use first string value
+        if (content.startsWith('{') || content.startsWith('[')) {
+          const values = Object.values(parsed);
+          const firstString = values.find(v => typeof v === 'string' && v.trim());
+          if (firstString) content = firstString.trim();
+        }
+      }
+    } catch {
+      // Not valid JSON — keep original
+    }
+  }
+
+  // Strip any remaining JSON wrapper artifacts
+  return content
+    .replace(/^\{|\}$/g, '')
+    .replace(/^\[|\]$/g, '')
+    .trim();
+}
+
 // ─── New teaching flow (teach → answer → scoped Q&A) ────────────────────────
 
 async function appendToConversation(conversation, role, content) {
@@ -402,7 +440,9 @@ TEACHING INSTRUCTIONS:
 - END with exactly 3 check questions about "${current.heading}": one prediction, one difference/recall, one "explain in your own words".
 - For multiple choice, label options and tell the student to reply with the option number.
 - Do NOT reveal the answers. Wait for the student.
-- Recent conversation: ${compact.lastTwoExchanges.length ? compact.lastTwoExchanges.map(m => `${m.role}: ${m.content}`).join(" | ") : "(none)"}`;
+- Recent conversation: ${compact.lastTwoExchanges.length ? compact.lastTwoExchanges.map(m => `${m.role}: ${m.content}`).join(" | ") : "(none)"}
+
+CRITICAL: Respond with PLAIN TEXT / MARKDOWN only. Do NOT output JSON. Do NOT wrap your response in JSON objects like {"message":...} or {"reply":...}. Just write your teaching response directly as plain text.`;
 
   try {
     const raw = await generateResponse({
@@ -414,7 +454,7 @@ TEACHING INSTRUCTIONS:
       codingContext: "",
     });
 
-    const replyText = raw.reply || "";
+    const replyText = cleanAiReply(raw.reply || "");
     const questions = extractQuestionsFromReply(replyText);
 
     session.teachingState = "awaiting_answer";
@@ -519,8 +559,9 @@ async function submitAnswer(userId, sessionId, studentAnswer) {
   });
 
   const parsed = raw.parsed || {};
-  const replyText =
-    typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply;
+  const replyText = cleanAiReply(
+    typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply
+  );
   // The AI classifies the message as an answer OR a (scoped) question.
   const askedQuestion = parsed.handledAs === "question";
   const understood = !askedQuestion && parsed.understood === true;
@@ -603,8 +644,9 @@ async function askScopedQuestion(userId, sessionId, question) {
   });
 
   const parsed = raw.parsed || {};
-  const replyText =
-    typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply;
+  const replyText = cleanAiReply(
+    typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply
+  );
 
   session.lastActivity = new Date();
   await session.save();
