@@ -75,69 +75,6 @@ const strongTopicSchema = new mongoose.Schema(
   { _id: false }
 );
 
-const repeatedMistakeSchema = new mongoose.Schema(
-  {
-    concept: { type: String, required: true, trim: true },
-    topicId: { type: mongoose.Schema.Types.ObjectId, ref: "Topic", default: null },
-    topicName: { type: String, trim: true, default: "" },
-    learningPath: { type: mongoose.Schema.Types.ObjectId, ref: "LearningPath", default: null },
-    mistakeCount: { type: Number, default: 1 },
-    lastObservedAt: { type: Date, default: Date.now },
-  },
-  { _id: false }
-);
-
-const learningEventSchema = new mongoose.Schema(
-  {
-    type: {
-      type: String,
-      enum: [
-        "assessment_completed",
-        "topic_started",
-        "topic_completed",
-        "check_answered",
-        "quiz_completed",
-        "exercise_attempted",
-        "exercise_completed",
-        "repeated_mistake",
-        "marked_for_review",
-        "topic_reviewed",
-        "session_started",
-        "session_paused",
-        "session_resumed",
-      ],
-      required: true,
-    },
-    learningPath: { type: mongoose.Schema.Types.ObjectId, ref: "LearningPath", default: null },
-    stage: { type: mongoose.Schema.Types.ObjectId, ref: "Stage", default: null },
-    topic: { type: mongoose.Schema.Types.ObjectId, ref: "Topic", default: null },
-    detail: { type: String, default: "" },
-    createdAt: { type: Date, default: Date.now },
-  },
-  { _id: false }
-);
-
-const completedExerciseSchema = new mongoose.Schema(
-  {
-    exerciseId: { type: String, required: true },
-    lessonId: { type: mongoose.Schema.Types.ObjectId, ref: "Lesson" },
-    topicId: { type: mongoose.Schema.Types.ObjectId, ref: "Topic" },
-    completedAt: { type: Date, default: Date.now },
-  },
-  { _id: false }
-);
-
-const assessmentResultSchema = new mongoose.Schema(
-  {
-    technology: { type: String, trim: true },
-    estimatedLevel: { type: String, enum: ["beginner", "intermediate", "advanced"] },
-    confidence: { type: String, enum: ["low", "medium", "high"], default: "medium" },
-    notes: { type: String, default: "" },
-    completedAt: { type: Date, default: Date.now },
-  },
-  { _id: false }
-);
-
 const learningSessionSchema = new mongoose.Schema(
   {
     status: { type: String, enum: ["active", "paused", "completed"], default: "active" },
@@ -181,45 +118,62 @@ const learningSessionSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const learningEventSchema = new mongoose.Schema(
+  {
+    type: {
+      type: String,
+      enum: [
+        "topic_started",
+        "topic_completed",
+        "check_answered",
+        "quiz_completed",
+        "exercise_attempted",
+        "exercise_completed",
+        "repeated_mistake",
+        "marked_for_review",
+        "topic_reviewed",
+        "session_started",
+        "session_paused",
+        "session_resumed",
+      ],
+      required: true,
+    },
+    learningPath: { type: mongoose.Schema.Types.ObjectId, ref: "LearningPath", default: null },
+    stage: { type: mongoose.Schema.Types.ObjectId, ref: "Stage", default: null },
+    topic: { type: mongoose.Schema.Types.ObjectId, ref: "Topic", default: null },
+    detail: { type: String, default: "" },
+    createdAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
+const completedExerciseSchema = new mongoose.Schema(
+  {
+    exerciseId: { type: String, required: true },
+    lessonId: { type: mongoose.Schema.Types.ObjectId, ref: "Lesson" },
+    topicId: { type: mongoose.Schema.Types.ObjectId, ref: "Topic" },
+    completedAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
+const repeatedMistakeSchema = new mongoose.Schema(
+  {
+    concept: { type: String, required: true, trim: true },
+    topicId: { type: mongoose.Schema.Types.ObjectId, ref: "Topic", default: null },
+    topicName: { type: String, trim: true, default: "" },
+    learningPath: { type: mongoose.Schema.Types.ObjectId, ref: "LearningPath", default: null },
+    mistakeCount: { type: Number, default: 1 },
+    lastObservedAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 const activeGoalSchema = new mongoose.Schema(
   {
     type: { type: String, enum: ["learning_path", "custom"], default: "learning_path" },
     learningPath: { type: mongoose.Schema.Types.ObjectId, ref: "LearningPath" },
     name: { type: String, trim: true, default: "" },
-  },
-  { _id: false }
-);
-
-const learningAssessmentEntrySchema = new mongoose.Schema(
-  {
-    learningPath: { type: mongoose.Schema.Types.ObjectId, ref: "LearningPath", required: true },
-    completed: { type: Boolean, default: false },
-    overallLevel: { type: String, enum: ["beginner", "intermediate", "advanced"], default: "beginner" },
-    technologyLevels: {
-      type: [
-        {
-          technology: { type: String, trim: true },
-          level: { type: String, enum: ["beginner", "intermediate", "advanced"], default: "beginner" },
-          _id: false,
-        },
-      ],
-      default: [],
-    },
-    strengths: { type: [String], default: [] },
-    weaknesses: {
-      type: [
-        {
-          topicId: { type: mongoose.Schema.Types.ObjectId, ref: "Topic" },
-          topicName: { type: String, trim: true },
-          reason: { type: String, default: "" },
-          _id: false,
-        },
-      ],
-      default: [],
-    },
-    recommendedStartingTopic: { type: mongoose.Schema.Types.ObjectId, ref: "Topic", default: null },
-    recommendedStage: { type: mongoose.Schema.Types.ObjectId, ref: "Stage", default: null },
-    assessedAt: { type: Date, default: Date.now },
   },
   { _id: false }
 );
@@ -262,10 +216,6 @@ const learningMemorySchema = new mongoose.Schema(
 
     currentLevel: { type: String, enum: ["beginner", "intermediate", "advanced"], default: "beginner" },
 
-    assessmentCompleted: { type: Boolean, default: false },
-    assessmentLevel: { type: String, enum: ["beginner", "intermediate", "advanced"], default: null },
-    assessmentResults: { type: assessmentResultSchema, default: null },
-
     // structured weaknesses — alongside legacy weakTopics
     weakTopicsDetailed: { type: [weakTopicDetailSchema], default: [] },
     topicsNeedingReview: { type: [{ type: mongoose.Schema.Types.ObjectId, ref: "Topic" }], default: [] },
@@ -277,9 +227,6 @@ const learningMemorySchema = new mongoose.Schema(
     // session
     learningSession: { type: learningSessionSchema, default: null },
     lastLearningSession: { type: learningSessionSchema, default: null },
-
-    // per-path assessments (Step 3) — keeps MERN, Python etc. separate
-    learningAssessments: { type: [learningAssessmentEntrySchema], default: [] },
   },
   { timestamps: true, versionKey: false }
 );

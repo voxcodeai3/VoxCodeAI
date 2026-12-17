@@ -335,7 +335,7 @@ async function loadSessionContext(userId, session) {
   ensurePlan(session, roadmap.flatTopics);
   const convo = await resolvePathConversation(userId, session.learningPath, path.title);
   session.conversationId = convo._id;
-  const studentLevel = mem?.currentLevel || mem?.assessmentLevel || "beginner";
+  const studentLevel = mem?.currentLevel || "beginner";
   return { path, convo, studentLevel };
 }
 
@@ -632,7 +632,7 @@ async function handleMessage(userId, sessionId, message) {
   return askScopedQuestion(userId, sessionId, message);
 }
 
-function buildTeacherSystemPrompt({ roadmap, currentTopic, currentStage, path, studentLevel, strengths, weakTopics, teachingState, recentConversation, assessment }) {
+function buildTeacherSystemPrompt({ roadmap, currentTopic, currentStage, path, studentLevel, strengths, weakTopics, teachingState, recentConversation }) {
   const levelGuidance =
     studentLevel === "beginner"
       ? "Use simple language, short sentences, tiny examples. Avoid jargon. Explain terms before using them."
@@ -644,9 +644,6 @@ function buildTeacherSystemPrompt({ roadmap, currentTopic, currentStage, path, s
   const stage = currentStage;
   const weakList = weakTopics?.length ? weakTopics.slice(0, 3).join(", ") : "none";
   const strengthList = strengths?.length ? strengths.join(", ") : "none";
-  const assessmentInfo = assessment?.completed
-    ? `Initial level: ${assessment.level || "unknown"}. Strengths: ${assessment.strengths?.join(", ") || "none"}.`
-    : "";
 
   return `You are VoxCode, an expert AI coding teacher running a structured, gated course for one student at a time.
 
@@ -665,7 +662,6 @@ Never skip or reorder these steps. The gate is understanding, not time.
 - Topic: ${topic ? `${topic.title} — ${topic.description || ""}` : "unknown"}
 - Teaching state: ${teachingState}
 - Student level: ${studentLevel} — ${levelGuidance}
-${assessmentInfo}
 
 ## Student Profile
 - Strengths: ${strengthList}
@@ -859,7 +855,7 @@ async function buildCompactContext(userId, session, extraQuestion) {
     }
     if (convo?.messages?.length) recent = convo.messages.slice(-6).map((m) => ({ role: m.role, content: (m.content || "").slice(0, 300) }));
   } catch {}
-  const strengths = (mem?.learningAssessments?.find((a) => a.learningPath?.toString() === session.learningPath.toString())?.strengths || []).slice(0, 3);
+  const strengths = (mem?.strongTopics?.map((s) => s.topicName) || []).slice(0, 3);
   const weak = (mem?.weakTopicsDetailed?.map((w) => w.topicName || w.topic) || mem?.weakTopics || []).slice(0, 3);
   return { mem, roadmap, topic, stage, path, recent, strengths, weak };
 }
@@ -885,12 +881,7 @@ async function processMessage(userId, sessionId, studentMessage) {
 
   // Build context
   const { mem, roadmap, topic, stage, path, recent, strengths, weak } = await buildCompactContext(userId, session);
-  const studentLevel = mem?.currentLevel || mem?.assessmentLevel || "beginner";
-
-  // Extract assessment data for the current path
-  const assessment = mem?.learningAssessments?.find(
-    (a) => a.learningPath?.toString() === session.learningPath.toString()
-  ) || null;
+  const studentLevel = mem?.currentLevel || "beginner";
 
   // Detect off-topic via simple heuristic: if message is very short and not related to topic, still let AI handle but keep state
   const systemPrompt = buildTeacherSystemPrompt({
@@ -903,7 +894,6 @@ async function processMessage(userId, sessionId, studentMessage) {
     weakTopics: weak,
     teachingState: session.teachingState,
     recentConversation: recent,
-    assessment,
   });
 
   const history = recent.map((m) => ({ role: m.role, content: m.content }));

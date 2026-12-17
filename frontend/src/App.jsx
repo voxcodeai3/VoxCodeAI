@@ -12,7 +12,6 @@ import { AIProvider } from "./context/AIContext";
 import { ProjectProvider } from "./context/ProjectContext";
 import { VersionProvider } from "./context/VersionContext";
 import { CourseProvider } from "./context/CourseContext";
-import { AssessmentProvider } from "./context/AssessmentContext";
 import Signup from "./pages/Signup";
 import Login from "./pages/Login";
 import VoxCode from "./pages/VoxCode";
@@ -25,12 +24,8 @@ import LearningPaths from "./pages/LearningPaths";
 import LearningPathDetail from "./pages/LearningPathDetail";
 import Onboarding from "./pages/Onboarding";
 import OnboardingSetup from "./pages/OnboardingSetup";
-import AssessmentList from "./pages/AssessmentList";
-import AssessmentPlayer from "./pages/AssessmentPlayer";
-import AssessmentResults from "./pages/AssessmentResults";
 import HomePage from "./pages/HomePage";
 import Admin from "./pages/Admin";
-import InitialAssessment from "./pages/InitialAssessment";
 import MiniQuizPage from "./pages/MiniQuizPage";
 
 function MaintenanceScreen() {
@@ -116,8 +111,7 @@ function App() {
                       <ProjectProvider>
                         <VersionProvider>
                           <CourseProvider>
-                            <AssessmentProvider>
-                              <Routes>
+                            <Routes>
                                 <Route
                                   path="/signup"
                                   element={
@@ -211,43 +205,11 @@ function App() {
                                   }
                                 />
                                 <Route
-                                  path="/assessments"
-                                  element={
-                                    <ProtectedRoute>
-                                      <AssessmentList />
-                                    </ProtectedRoute>
-                                  }
-                                />
-                                <Route
-                                  path="/assessments/play/:attemptId"
-                                  element={
-                                    <ProtectedRoute>
-                                      <AssessmentPlayer />
-                                    </ProtectedRoute>
-                                  }
-                                />
-                                <Route
-                                  path="/assessments/result/:attemptId"
-                                  element={
-                                    <ProtectedRoute>
-                                      <AssessmentResults />
-                                    </ProtectedRoute>
-                                  }
-                                />
-                                <Route
                                   path="/admin"
                                   element={
                                     <ProtectedAdminRoute>
                                       <Admin />
                                     </ProtectedAdminRoute>
-                                  }
-                                />
-                                <Route
-                                  path="/learn/assessment/:pathId"
-                                  element={
-                                    <ProtectedRoute>
-                                      <InitialAssessment />
-                                    </ProtectedRoute>
                                   }
                                 />
                                 <Route
@@ -268,7 +230,6 @@ function App() {
                                 />
                                 <Route path="*" element={<HomeRedirect />} />
                               </Routes>
-                            </AssessmentProvider>
                           </CourseProvider>
                         </VersionProvider>
                       </ProjectProvider>

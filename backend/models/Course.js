@@ -40,7 +40,6 @@ const lessonSchema = new mongoose.Schema(
     exercises: { type: [lessonContentSchema], default: [] },
     commonMistakes: { type: [String], default: [] },
     checkpoint: { type: String, default: "" },
-    assessment: { type: mongoose.Schema.Types.ObjectId, ref: "Assessment", default: null },
     difficulty: {
       type: String,
       enum: ["beginner", "intermediate", "advanced"],

@@ -645,7 +645,6 @@ router.delete("/users/:id", requirePermission("deleteUsers"), async (req, res) =
       require("../models/LearningProgress").deleteMany({ user: id }),
       require("../models/LearningSession").deleteMany({ user: id }),
       require("../models/InterviewSession").deleteMany({ user: id }),
-      require("../models/AssessmentAttempt").deleteMany({ user: id }),
       require("../models/UserSkill").deleteMany({ user: id }),
       require("../models/LearningAnalytics").deleteMany({ user: id }),
       require("../models/Project").deleteMany({ user: id }),

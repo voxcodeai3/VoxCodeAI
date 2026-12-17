@@ -15,7 +15,6 @@ const versionRoutes = require("./routes/versionRoutes");
 const learningPathRoutes = require("./routes/learningPathRoutes");
 const recommendationRoutes = require("./routes/recommendationRoutes");
 const learningDashboardRoutes = require("./routes/learningDashboardRoutes");
-const assessmentRoutes = require("./routes/assessmentRoutes");
 const learningSetupRoutes = require("./routes/learningSetupRoutes");
 const learningFoundationRoutes = require("./routes/learningFoundationRoutes");
 const learningMemoryRoutes = require("./routes/learningMemoryRoutes");
@@ -23,7 +22,6 @@ const adminRoutes = require("./routes/adminRoutes");
 const platformRoutes = require("./routes/platformRoutes");
 const aiLearningStateRoutes = require("./routes/aiLearningStateRoutes");
 const roadmapRoutes = require("./routes/roadmapRoutes");
-const initialAssessmentRoutes = require("./routes/initialAssessmentRoutes");
 const teachingRoutes = require("./routes/teachingRoutes");
 const miniQuizRoutes = require("./routes/miniQuizRoutes");
 const practiceRoutes = require("./routes/practiceRoutes");
@@ -75,7 +73,6 @@ app.use("/api/platform", platformRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/learning", aiLearningStateRoutes);
 app.use("/api/learning", roadmapRoutes);
-app.use("/api/learning/assessment", initialAssessmentRoutes);
 app.use("/api/learning/teaching", teachingRoutes);
 app.use("/api/learning/quiz", miniQuizRoutes);
 app.use("/api/learning/practice", practiceRoutes);
@@ -107,9 +104,6 @@ app.use("/api/learning-dashboard", learningDashboardRoutes);
 
 // Recommendation routes (JWT protected)
 app.use("/api/recommendations", recommendationRoutes);
-
-// Assessment routes (JWT protected)
-app.use("/api/assessments", assessmentRoutes);
 
 // Learning setup routes (JWT protected)
 app.use("/api/setup", learningSetupRoutes);

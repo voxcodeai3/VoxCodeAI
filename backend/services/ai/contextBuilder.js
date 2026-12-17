@@ -113,11 +113,6 @@ async function buildLearningContext(userId, { lessonId, projectId, question }) {
     .map(s => s.topicName || s.topic)
     .filter(Boolean);
 
-  // Assessment result for the ACTIVE path only (assessments are per-path)
-  const activeAssessment = (memory?.learningAssessments || []).find(a =>
-    activePathId && a.learningPath && a.learningPath.toString() === activePathId && a.completed
-  ) || null;
-
   // Topics flagged for review (resolve titles, cap 3, path-relevant first)
   let reviewTitles = [];
   try {
@@ -237,7 +232,6 @@ async function buildLearningContext(userId, { lessonId, projectId, question }) {
     weakTopicsDetailed: weakForPrompt,
     strongTopics: strongForPath,
     topicsNeedingReview: reviewTitles,
-    assessment: activeAssessment ? { level: activeAssessment.overallLevel, strengths: (activeAssessment.strengths || []).slice(0, 3) } : null,
     recentQuiz,
     recentExercise,
     sessionState,
@@ -272,7 +266,6 @@ function contextToPrompt(context) {
   else if (context.weakTopics?.length) parts.push(`Previously struggled with: ${context.weakTopics.join(", ")} (adapt explanation)`);
   if (context.strongTopics?.length) parts.push(`Strong in: ${context.strongTopics.join(", ")}`);
   if (context.topicsNeedingReview?.length) parts.push(`Needs review: ${context.topicsNeedingReview.join(", ")}`);
-  if (context.assessment) parts.push(`Initial assessment: ${context.assessment.level}${context.assessment.strengths?.length ? ` (comfortable with: ${context.assessment.strengths.join(", ")})` : ""} — starting estimate only, still follow the roadmap`);
   if (context.recentQuiz) parts.push(`Recent quiz on this topic: ${context.recentQuiz.score}/${context.recentQuiz.total}${context.recentQuiz.passed ? " (passed)" : ""}`);
   if (context.recentExercise) parts.push(`Recent exercise: ${context.recentExercise.status}${context.recentExercise.passed ? " (passed)" : ""}`);
   if (context.sessionState) parts.push(`Teaching session state: ${context.sessionState}`);

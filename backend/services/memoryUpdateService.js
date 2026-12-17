@@ -21,7 +21,6 @@ const Topic = require("../models/Topic");
 const { buildLearningRoadmap, getNextTopic } = require("./roadmapService");
 
 const EVENT_TYPES = [
-  "assessment_completed",
   "topic_started",
   "topic_completed",
   "check_answered",

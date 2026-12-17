@@ -1,9 +1,109 @@
 const { buildLearningRoadmap } = require("./roadmapService");
 const { generateResponse } = require("./aiService");
-const { isValidMcq, shuffleOptions, pickBankQuestionsForTopic } = require("./initialAssessmentService");
 
 const QUIZ_PASS_THRESHOLD = 80;
 const QUIZ_REVIEW_THRESHOLD = 60;
+
+// --- Question bank utilities (moved from deleted initialAssessmentService) ---
+
+const QUESTION_BANK = {
+  javascript: [
+    {
+      topic: "JavaScript fundamentals",
+      type: "multiple_choice",
+      question: "What does the following code print? console.log(typeof null)",
+      options: ["null", "object", "undefined", "number"],
+      expectedAnswer: "object",
+      explanation: "typeof null returns 'object' due to a long-standing JavaScript quirk.",
+      difficulty: "beginner",
+    },
+    {
+      topic: "JavaScript fundamentals",
+      type: "multiple_choice",
+      question: "Which keyword declares a block-scoped variable in JavaScript?",
+      options: ["var", "let", "function", "object"],
+      expectedAnswer: "let",
+      explanation: "let declares a block-scoped local variable.",
+      difficulty: "beginner",
+    },
+    {
+      topic: "JavaScript fundamentals",
+      type: "multiple_choice",
+      question: "What is the result of '2' + 2 in JavaScript?",
+      options: ["4", "22", "NaN", "Error"],
+      expectedAnswer: "22",
+      explanation: "The + operator performs string concatenation when one operand is a string.",
+      difficulty: "beginner",
+    },
+    {
+      topic: "HTML fundamentals",
+      type: "multiple_choice",
+      question: "Which HTML element is used to define the title of a document?",
+      options: ["<head>", "<title>", "<meta>", "<header>"],
+      expectedAnswer: "<title>",
+      explanation: "The <title> element defines the document's title shown in browser tabs.",
+      difficulty: "beginner",
+    },
+    {
+      topic: "HTML fundamentals",
+      type: "multiple_choice",
+      question: "Which attribute specifies the destination URL in an <a> tag?",
+      options: ["src", "href", "link", "url"],
+      expectedAnswer: "href",
+      explanation: "The href attribute holds the destination URL for hyperlinks.",
+      difficulty: "beginner",
+    },
+    {
+      topic: "CSS fundamentals",
+      type: "multiple_choice",
+      question: "Which CSS property controls text color?",
+      options: ["color", "text-color", "font-color", "foreground-color"],
+      expectedAnswer: "color",
+      explanation: "The color property sets the foreground text color of an element.",
+      difficulty: "beginner",
+    },
+    {
+      topic: "CSS fundamentals",
+      type: "multiple_choice",
+      question: "Which CSS property adds space inside an element's border?",
+      options: ["margin", "padding", "border", "spacing"],
+      expectedAnswer: "padding",
+      explanation: "Padding creates space between an element's content and its border.",
+      difficulty: "beginner",
+    },
+  ],
+};
+
+function isValidMcq(q) {
+  if (!q || q.type !== "multiple_choice") return true;
+  if (!Array.isArray(q.options) || q.options.length !== 4) return false;
+  if (typeof q.expectedAnswer !== "string" || !q.expectedAnswer.trim()) return false;
+  return q.options.some((o) => String(o).trim() === q.expectedAnswer.trim());
+}
+
+function shuffleOptions(q) {
+  if (q.type !== "multiple_choice" || !Array.isArray(q.options)) return q;
+  const correct = q.expectedAnswer;
+  const opts = [...q.options];
+  for (let i = opts.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [opts[i], opts[j]] = [opts[j], opts[i]];
+  }
+  return { ...q, options: opts, expectedAnswer: correct };
+}
+
+function pickBankQuestionsForTopic({ topicTitle, stageTitle, techNames, pathTitle, count = 3, excludeQuestions = [] }) {
+  const seen = new Set(excludeQuestions.map((q) => String(q).trim().toLowerCase()));
+  const techLower = (techNames || []).map((t) => String(t).toLowerCase());
+  let pool = Object.values(QUESTION_BANK).flat().filter((q) => {
+    if (seen.has(String(q.question || "").trim().toLowerCase())) return false;
+    const t = (q.topic || "").toLowerCase();
+    return techLower.some((tech) => t.includes(tech)) || t.includes(topicTitle.toLowerCase().split(" ")[0]);
+  });
+  if (!pool.length) pool = Object.values(QUESTION_BANK).flat().filter((q) => !seen.has(String(q.question || "").trim().toLowerCase()));
+  pool.sort(() => Math.random() - 0.5);
+  return pool.slice(0, count);
+}
 
 function buildQuizPrompt(roadmap, topic, level, weakTopics) {
   const techs = (roadmap.path.technologies || []).map((t) => t.name).join(", ") || topic.title;

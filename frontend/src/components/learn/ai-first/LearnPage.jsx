@@ -4,35 +4,26 @@ import { Loader2, ChevronLeft } from 'lucide-react';
 import api from '../../../services/api';
 import { useAuth } from '../../../context/AuthContext';
 import PathSelector from './PathSelector';
-import AssessmentFlow from './AssessmentFlow';
 import LearningExperience from './LearningExperience';
 
 export default function LearnPage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const [loading, setLoading] = useState(true);
-  const [view, setView] = useState('loading'); // 'loading' | 'paths' | 'assessment' | 'learning'
+  const [view, setView] = useState('loading'); // 'loading' | 'paths' | 'learning'
   const [activePathId, setActivePathId] = useState(null);
-  const [assessmentNeeded, setAssessmentNeeded] = useState(false);
 
   const checkState = useCallback(async () => {
     setLoading(true);
     try {
-      const [roadmapRes, stateRes] = await Promise.all([
+      const [roadmapRes] = await Promise.all([
         api.get('/learning/roadmap/current'),
-        api.get('/learning/current'),
       ]);
 
       if (roadmapRes.data.hasActivePath) {
         const pathId = roadmapRes.data.path?.id;
         setActivePathId(pathId);
-
-        if (!stateRes.data.assessment?.completed) {
-          setAssessmentNeeded(true);
-          setView('assessment');
-        } else {
-          setView('learning');
-        }
+        setView('learning');
       } else {
         setView('paths');
       }
@@ -46,12 +37,6 @@ export default function LearnPage() {
 
   const handleSelectPath = useCallback((path) => {
     setActivePathId(path._id);
-    setAssessmentNeeded(true);
-    setView('assessment');
-  }, []);
-
-  const handleAssessmentComplete = useCallback(() => {
-    setAssessmentNeeded(false);
     setView('learning');
   }, []);
 
@@ -86,15 +71,6 @@ export default function LearnPage() {
       {view === 'paths' && (
         <div className="px-4 py-8">
           <PathSelector onSelect={handleSelectPath} />
-        </div>
-      )}
-
-      {view === 'assessment' && activePathId && (
-        <div className="px-4 py-8">
-          <AssessmentFlow
-            pathId={activePathId}
-            onComplete={handleAssessmentComplete}
-          />
         </div>
       )}
 

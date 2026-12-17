@@ -6,7 +6,12 @@ const LearningMemory = require("../models/LearningMemory");
 
 /**
  * LearningMemory fields reset when clearing a user's progress. Account,
- * current level, initial assessment, and projects are intentionally kept.
+ * current level, and projects are intentionally kept.
+ * Mirrors backend/scripts/resetLearningProgress.js.
+ */
+/**
+ * LearningMemory fields reset when clearing a user's progress. Account,
+ * current level, and projects are intentionally kept.
  * Mirrors backend/scripts/resetLearningProgress.js.
  */
 const LEARNING_MEMORY_RESET = {
@@ -37,8 +42,6 @@ const LEARNING_MEMORY_RESET = {
   // Results
   quizResults: [],
   exerciseResults: [],
-  // Per-path assessments
-  learningAssessments: [],
   // Weak / strong topics + review queue
   weakTopics: [],
   weakTopicsDetailed: [],
