@@ -221,35 +221,7 @@ function sessionSummary(session) {
   };
 }
 
-// ─── Compact prompt builders (teach / evaluate / scoped Q&A) ────────────────
-
-function buildTeachPrompt({ path, current, compact, studentLevel }) {
-  return `You are VoxCode, an expert AI coding teacher running a structured course.
-
-## Course position
-- Path: ${path.title}
-- Student level: ${studentLevel}
-- Completed topics (up to index): ${compact.completedUpToIndex}
-- Previous topic: "${compact.previousHeading || "none (this is the first topic)"}"
-- TEACH NOW (exact topic, index ${compact.currentTopicIndex}): "${current.heading}"
-- Full syllabus: ${compact.allHeadings.map((h, i) => `${i}. ${h}`).join(" | ")}
-
-## Recent conversation (last two exchanges)
-${formatExchanges(compact.lastTwoExchanges)}
-
-## Your job — two phases in this single response
-1. TEACHING: teach EXACTLY "${current.heading}". Do not teach any other topic; do not jump ahead or behind.
-   - Start from the basics, use a short real-world analogy, then a small code example with its key lines explained.
-   - Use markdown (headings, bold, short lists, fenced code blocks) for readability.
-2. UNDERSTANDING: ask EXACTLY 3 check questions about "${current.heading}".
-   - Mix types: one prediction ("what does this print?"), one difference/recall, one "explain in your own words".
-   - For multiple choice, label the options and tell the student to reply with the option number/letter.
-   - Do NOT reveal the answers. Wait for the student.
-
-## Response format
-Respond as minified JSON on a single line. No markdown fences around the JSON.
-{"message":"<full teaching response + the 3 questions, markdown ok>","questions":[{"id":1,"type":"prediction|multiple_choice|difference|recall|explain","prompt":"...","options":["..."]}],"state":"awaiting_answer"}`;
-}
+// ─── Compact prompt builders (evaluate / scoped Q&A) ────────────────
 
 function buildEvaluatePrompt({ path, current, pendingQuestions, studentAnswer, compact, studentLevel }) {
   return `You are VoxCode, an expert AI coding teacher grading a student's answers.
@@ -370,6 +342,11 @@ async function loadSessionContext(userId, session) {
 /**
  * Teach the current topic and ask 3 check questions. Triggered by the "Next"
  * button, and auto-invoked for the first topic after path selection.
+ *
+ * IMPORTANT: This mirrors /ai/chat exactly — it uses buildSystemPrompt() (no
+ * custom systemPrompt override) and puts teaching instructions into
+ * learnerContext. Using a custom systemPrompt caused the AI provider to reject
+ * the request (ALL_MODELS_UNAVAILABLE) while /ai/chat kept working.
  */
 async function teachNextTopic(userId, sessionId) {
   const session = await getSessionWithPlan(userId, sessionId);
@@ -413,45 +390,85 @@ async function teachNextTopic(userId, sessionId) {
 
   const current = topics[idx];
   const compact = getCompactState(session, convo);
-  const systemPrompt = buildTeachPrompt({ path, current, compact, studentLevel });
 
-  const raw = await generateResponse({
-    history: [],
-    message: `Please teach the topic "${current.heading}" now and finish with exactly 3 check questions.`,
-    language: "javascript",
-    level: studentLevel,
-    teachingMode: "learn",
-    systemPrompt,
-    codingContext: "",
-  });
+  // Build learnerContext with all teaching instructions — same structure as
+  // /ai/chat, so the AI provider sees an identical request shape.
+  const learnerContext = `Teaching path: ${path.title}. Student level: ${studentLevel}. Current topic (index ${idx}): "${current.heading}". Previous topic: "${compact.previousHeading || "none (this is the first topic)"}". Full syllabus: ${compact.allHeadings.map((h, i) => `${i}. ${h}`).join(" | ")}.
 
-  const parsed = raw.parsed || {};
-  const replyText =
-    typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply;
-  const questions = normalizeQuestions(parsed.questions);
+TEACHING INSTRUCTIONS:
+- Teach EXACTLY "${current.heading}". Start from the basics, use a short real-world analogy, then a small code example with key lines explained.
+- Use markdown (headings, bold, short lists, fenced code blocks) for readability.
+- Do NOT teach any other topic. Do not jump ahead or behind.
+- END with exactly 3 check questions about "${current.heading}": one prediction, one difference/recall, one "explain in your own words".
+- For multiple choice, label options and tell the student to reply with the option number.
+- Do NOT reveal the answers. Wait for the student.
+- Recent conversation: ${compact.lastTwoExchanges.length ? compact.lastTwoExchanges.map(m => `${m.role}: ${m.content}`).join(" | ") : "(none)"}`;
 
-  session.teachingState = "awaiting_answer";
-  session.pendingQuestions = questions;
-  session.lastActivity = new Date();
-  session.interactionCount += 1;
-  topics.forEach((t, i) => {
-    t.status = i < idx ? "completed" : i === idx ? "current" : "pending";
-  });
-  syncCurrentTopic(session);
-  await session.save();
+  try {
+    const raw = await generateResponse({
+      history: compact.lastTwoExchanges.map(m => ({ role: m.role, content: m.content })),
+      message: learnerContext,
+      language: "javascript",
+      level: studentLevel,
+      teachingMode: "learn",
+      codingContext: "",
+    });
 
-  await appendToConversation(convo, "assistant", replyText);
-  await updateMemoryAfterTurn(userId, session, session.teachingState);
+    const replyText = raw.reply || "";
+    const questions = extractQuestionsFromReply(replyText);
 
-  return {
-    message: replyText,
-    questions,
-    topicIndex: idx,
-    topicHeading: current.heading,
-    state: session.teachingState,
-    pathCompleted: false,
-    session: sessionSummary(session),
-  };
+    session.teachingState = "awaiting_answer";
+    session.pendingQuestions = questions;
+    session.lastActivity = new Date();
+    session.interactionCount += 1;
+    topics.forEach((t, i) => {
+      t.status = i < idx ? "completed" : i === idx ? "current" : "pending";
+    });
+    syncCurrentTopic(session);
+    await session.save();
+
+    await appendToConversation(convo, "assistant", replyText);
+    await updateMemoryAfterTurn(userId, session, session.teachingState);
+
+    return {
+      message: replyText,
+      questions,
+      topicIndex: idx,
+      topicHeading: current.heading,
+      state: session.teachingState,
+      pathCompleted: false,
+      session: sessionSummary(session),
+    };
+  } catch (err) {
+    // AI failure — leave the session state untouched so the student can retry.
+    session.lastActivity = new Date();
+    await session.save();
+    throw err;
+  }
+}
+
+/**
+ * Extract check questions from the AI's teaching reply. Looks for sentences
+ * ending with "?" or numbered items. Falls back to an empty array (the AI
+ * may not always include questions, which is acceptable).
+ */
+function extractQuestionsFromReply(text) {
+  if (!text) return [];
+  const questions = [];
+  // Split on common question markers
+  const parts = text.split(/(?=\d+\.\s|(?<=[.!?])\s+)/);
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.endsWith("?") || trimmed.includes("?")) {
+      questions.push({
+        id: questions.length + 1,
+        type: "other",
+        prompt: trimmed.slice(0, 500),
+        options: null,
+      });
+    }
+  }
+  return questions.slice(0, 3);
 }
 
 /**
