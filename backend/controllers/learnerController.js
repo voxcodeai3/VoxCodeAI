@@ -51,10 +51,11 @@ async function updateProfile(req, res) {
       if (!Array.isArray(body.preferredLanguages)) {
         return res.status(400).json({ message: "preferredLanguages must be an array." });
       }
-      profile.preferredLanguages = body.preferredLanguages
-        .filter((v) => typeof v === "string" && v.trim())
-        .map((v) => v.trim())
-        .slice(0, 10);
+      profile.preferredLanguages = [...new Set(
+        body.preferredLanguages
+          .filter((v) => typeof v === "string" && v.trim())
+          .map((v) => v.trim())
+      )].slice(0, 10);
     }
 
     if (body.experienceLevel !== undefined) {

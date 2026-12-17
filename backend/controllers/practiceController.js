@@ -81,6 +81,9 @@ exports.startPractice = async (req, res) => {
     if (!stage || stage.learningPath.toString() !== pid.toString()) {
       return res.status(400).json({ message: "Topic does not belong to path" });
     }
+    if ((topic.status && topic.status !== "published") || (stage.status && stage.status !== "published")) {
+      return res.status(400).json({ message: "Topic is not available in published roadmap" });
+    }
     if (stageId && stageId.toString() !== stage._id.toString()) {
       return res.status(400).json({ message: "stageId does not match topic" });
     }
@@ -135,6 +138,8 @@ exports.startPractice = async (req, res) => {
 
     res.status(201).json({ exercise: publicExercise(ex), project: project ? { id: project._id, name: project.name } : null });
   } catch (err) {
+    const status = err.status || 500;
+    if (status === 400 || status === 404) return res.status(status).json({ message: err.message });
     console.error("startPractice error:", err);
     res.status(500).json({ message: "Failed to start practice" });
   }
@@ -192,6 +197,8 @@ exports.getSolution = async (req, res) => {
   } catch (err) {
     const status = err.status || 500;
     if (status === 400 || status === 404) return res.status(status).json({ message: err.message });
+    if (err.code === "AI_NOT_CONFIGURED") return res.status(503).json({ code: "AI_NOT_CONFIGURED", message: "AI not configured" });
+    if (err.code === "ALL_MODELS_UNAVAILABLE") return res.status(503).json({ code: "ALL_MODELS_UNAVAILABLE", message: "All AI models unavailable" });
     console.error("practice solution error:", err);
     res.status(500).json({ message: "Failed to load solution" });
   }
@@ -203,6 +210,11 @@ exports.completeExercise = async (req, res) => {
     const userId = req.user.id;
     const { code, output, error, projectId } = req.body || {};
     const { exercise } = await resolveExercise(userId, req.body);
+    if (projectId !== undefined && projectId !== null && String(projectId).trim() !== "") {
+      if (!isValidId(projectId)) return res.status(400).json({ message: "Invalid projectId" });
+      const ownedProject = await Project.findOne({ _id: projectId, user: userId }).lean();
+      if (!ownedProject) return res.status(404).json({ message: "Project not found" });
+    }
     const check = verifyCompletion({ exercise, code: code || "", output: output || "", error: error || "" });
     if (!check.passed) {
       // Centralized weak signal on genuine struggle (Step 7) — nothing marked completed.

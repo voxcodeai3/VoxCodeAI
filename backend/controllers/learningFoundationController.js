@@ -98,7 +98,11 @@ exports.getPaths = async (req, res) => {
 
 exports.getPathById = async (req, res) => {
   try {
-    const path = await LearningPath.findById(req.params.pathId).populate("technologies").populate("prerequisites");
+    const path = await LearningPath.findOne({
+      _id: req.params.pathId,
+      status: "published",
+      active: { $ne: false },
+    }).populate("technologies").populate("prerequisites");
     if (!path) return res.status(404).json({ message: "Learning path not found" });
     const stages = await Stage.find({ learningPath: path._id, status: "published" }).sort({ order: 1 });
     res.json({ ...path.toObject(), stages });

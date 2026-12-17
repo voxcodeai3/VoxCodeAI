@@ -2,6 +2,14 @@ const AssessmentQuestion = require("../models/AssessmentQuestion");
 const AssessmentAttempt = require("../models/AssessmentAttempt");
 const Assessment = require("../models/Assessment");
 const UserSkill = require("../models/UserSkill");
+const mongoose = require("mongoose");
+const { runInSandbox } = require("../utils/sandbox");
+
+function fail(message, status) {
+  const err = new Error(message);
+  err.status = status;
+  throw err;
+}
 
 const DIFFICULTY_LEVELS = { easy: 1, medium: 2, hard: 3 };
 const RECENT_WINDOW_SIZE = 5;
@@ -11,8 +19,9 @@ const STREAK_TO_INCREASE = 3;
 const WEAKNESS_TO_DECREASE = 2;
 
 exports.createAttempt = async (userId, assessmentId) => {
+  if (!mongoose.Types.ObjectId.isValid(assessmentId)) fail("Invalid assessment id", 400);
   const assessment = await Assessment.findById(assessmentId);
-  if (!assessment) throw new Error("Assessment not found");
+  if (!assessment) fail("Assessment not found", 404);
 
   const existing = await AssessmentAttempt.findActiveForUser(userId, assessmentId);
   if (existing) return existing;
@@ -37,12 +46,13 @@ exports.createAttempt = async (userId, assessmentId) => {
 };
 
 exports.getNextQuestion = async (attemptId) => {
+  if (!mongoose.Types.ObjectId.isValid(attemptId)) fail("Invalid attempt id", 400);
   const attempt = await AssessmentAttempt.findById(attemptId);
-  if (!attempt) throw new Error("Attempt not found");
-  if (attempt.status !== "in_progress") throw new Error("Attempt is not active");
+  if (!attempt) fail("Attempt not found", 404);
+  if (attempt.status !== "in_progress") fail("Attempt is not active", 400);
 
   const assessment = await Assessment.findById(attempt.assessment);
-  if (!assessment) throw new Error("Assessment not found");
+  if (!assessment) fail("Assessment not found", 404);
 
   if (attempt.answers.length >= attempt.totalQuestions) {
     return null;
@@ -86,17 +96,22 @@ exports.getNextQuestion = async (attemptId) => {
   attempt.seenQuestionIds.push(question._id);
   await attempt.save();
 
-  const { correctAnswer, hints, solution, testCases, ...safeQuestion } = question.toObject();
+  const { correctAnswer, hints, solution, testCases, explanation, ...safeQuestion } = question.toObject();
   return { question: safeQuestion, attemptId: attempt._id };
 };
 
-exports.submitAnswer = async (attemptId, questionId, answer, timeSpentSeconds = 0, hintsUsed = 0) => {
+exports.submitAnswer = async (attemptId, questionId, answer, timeSpentSeconds = 0, hintsUsed = 0, userId = null) => {
+  if (!mongoose.Types.ObjectId.isValid(attemptId)) fail("Invalid attempt id", 400);
+  if (!mongoose.Types.ObjectId.isValid(questionId)) fail("Invalid question id", 400);
   const attempt = await AssessmentAttempt.findById(attemptId);
-  if (!attempt) throw new Error("Attempt not found");
-  if (attempt.status !== "in_progress") throw new Error("Attempt is not active");
+  if (!attempt) fail("Attempt not found", 404);
+  if (userId && attempt.user.toString() !== userId.toString()) fail("Not authorized to access this attempt", 403);
+  if (attempt.status !== "in_progress") fail("Attempt is not active", 400);
 
   const question = await AssessmentQuestion.findById(questionId);
-  if (!question) throw new Error("Question not found");
+  if (!question) fail("Question not found", 404);
+
+  const assessment = await Assessment.findById(attempt.assessment).lean();
 
   const result = evaluateAnswer(question, answer);
 
@@ -134,9 +149,11 @@ exports.submitAnswer = async (attemptId, questionId, answer, timeSpentSeconds = 
   };
 };
 
-exports.completeAttempt = async (attemptId) => {
-  const attempt = await AssessmentAttempt.findById(attemptId);
-  if (!attempt) throw new Error("Attempt not found");
+exports.completeAttempt = async (attemptId, userId = null) => {
+  if (!mongoose.Types.ObjectId.isValid(attemptId)) fail("Invalid attempt id", 400);
+  const query = userId ? { _id: attemptId, user: userId } : { _id: attemptId };
+  const attempt = await AssessmentAttempt.findOne(query);
+  if (!attempt) fail("Attempt not found", 404);
 
   attempt.status = "completed";
   attempt.completedAt = new Date();
@@ -161,9 +178,10 @@ exports.completeAttempt = async (attemptId) => {
 };
 
 exports.getAttemptResult = async (attemptId, userId) => {
+  if (!mongoose.Types.ObjectId.isValid(attemptId)) fail("Invalid attempt id", 400);
   const attempt = await AssessmentAttempt.findOne({ _id: attemptId, user: userId })
     .populate("assessment", "title type mode skills");
-  if (!attempt) throw new Error("Attempt not found");
+  if (!attempt) fail("Attempt not found", 404);
 
   const strong = attempt.skillResults.filter((s) => s.status === "strong" || s.status === "proficient");
   const weak = attempt.skillResults.filter((s) => s.status === "not_started" || s.status === "developing");
@@ -311,17 +329,12 @@ function normalizeAnswer(str) {
 }
 
 function executeInSandbox(code, input, language) {
+  if (language && language !== "javascript") return "";
   try {
-    if (language === "javascript" || !language) {
-      const fn = new Function("input", `
-        const console = { log: (...args) => this._output = args.join(' ') };
-        this._output = '';
-        ${code}
-        return this._output;
-      `);
-      return String(fn(input)).trim();
-    }
-    return "";
+    const wrapped = `(function (input) {\n${String(code || "")}\n})(${JSON.stringify(input ?? "")})`;
+    const { output, error } = runInSandbox(wrapped, 2000);
+    if (error) return `Error: ${error}`;
+    return output.trim() || "undefined";
   } catch (e) {
     return `Error: ${e.message}`;
   }
@@ -364,9 +377,17 @@ function updateSkillResults(attempt, skill, correct, difficulty, assessment) {
   if (correct) sr.correct += 1;
   sr.score = sr.correct / sr.questionsAnswered;
 
-  if (sr.difficultyBreakdown[difficulty]) {
-    sr.difficultyBreakdown[difficulty].total += 1;
-    if (correct) sr.difficultyBreakdown[difficulty].correct += 1;
+  if (!sr.difficultyBreakdown) {
+    sr.difficultyBreakdown = {
+      easy: { correct: 0, total: 0 },
+      medium: { correct: 0, total: 0 },
+      hard: { correct: 0, total: 0 },
+    };
+  }
+  const bucket = sr.difficultyBreakdown[difficulty];
+  if (bucket) {
+    bucket.total += 1;
+    if (correct) bucket.correct += 1;
   }
 
   if (assessment?.skills?.length > 0) {

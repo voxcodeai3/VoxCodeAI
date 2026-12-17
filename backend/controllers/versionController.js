@@ -2,6 +2,18 @@ const Project = require("../models/Project");
 const ProjectVersion = require("../models/ProjectVersion");
 
 const MAX_VERSIONS = parseInt(process.env.MAX_PROJECT_VERSIONS || "100", 10);
+const VALID_SOURCES = ["manual", "autosave", "ai_change", "challenge", "checkpoint", "restore"];
+const VALID_AI_ACTIONS = ["debug", "refactor", "optimize", "generate", "explain"];
+
+function mapVersionFiles(files) {
+  return (files || []).map((f) => ({
+    name: f.name,
+    path: f.path,
+    content: f.content || "",
+    language: f.language || "plaintext",
+    isFolder: !!f.isFolder,
+  }));
+}
 
 async function createVersion(req, res) {
   try {
@@ -12,6 +24,13 @@ async function createVersion(req, res) {
     const project = await Project.findProject(userId, id);
     if (!project) {
       return res.status(404).json({ message: "Project not found.", code: "PROJECT_NOT_FOUND" });
+    }
+
+    if (source !== undefined && !VALID_SOURCES.includes(source)) {
+      return res.status(400).json({ message: "Invalid version source." });
+    }
+    if (aiAction !== undefined && aiAction !== null && !VALID_AI_ACTIONS.includes(aiAction)) {
+      return res.status(400).json({ message: "Invalid aiAction." });
     }
 
     const versionCount = await ProjectVersion.countDocuments({ project: id });
@@ -31,12 +50,7 @@ async function createVersion(req, res) {
       message: (message || "Manual checkpoint").trim().slice(0, 200),
       source: source || "manual",
       aiAction: aiAction || null,
-      files: project.files.map((f) => ({
-        name: f.name,
-        path: f.path,
-        content: f.content,
-        language: f.language,
-      })),
+      files: mapVersionFiles(project.files),
       activeFile: project.activeFile,
     });
 
@@ -174,22 +188,12 @@ async function restoreVersion(req, res) {
       versionNumber: backupVersionNumber,
       message: `Backup before restoring to v${version.versionNumber}`,
       source: "restore",
-      files: project.files.map((f) => ({
-        name: f.name,
-        path: f.path,
-        content: f.content,
-        language: f.language,
-      })),
+      files: mapVersionFiles(project.files),
       activeFile: project.activeFile,
       branch: "main",
     });
 
-    project.files = version.files.map((f) => ({
-      name: f.name,
-      path: f.path,
-      content: f.content,
-      language: f.language,
-    }));
+    project.files = mapVersionFiles(version.files);
     project.activeFile = version.activeFile;
     project.version = (project.version || 0) + 1;
     project.lastSavedAt = new Date();
@@ -235,12 +239,7 @@ async function createAICheckpoint(req, res) {
       message: (message || "AI change").trim().slice(0, 200),
       source: "ai_change",
       aiAction: aiAction || null,
-      files: project.files.map((f) => ({
-        name: f.name,
-        path: f.path,
-        content: f.content,
-        language: f.language,
-      })),
+      files: mapVersionFiles(project.files),
       activeFile: project.activeFile,
     });
 

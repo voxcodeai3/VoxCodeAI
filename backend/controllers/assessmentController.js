@@ -2,6 +2,13 @@ const adaptiveService = require("../services/adaptiveAssessmentService");
 const Assessment = require("../models/Assessment");
 const AssessmentAttempt = require("../models/AssessmentAttempt");
 const UserSkill = require("../models/UserSkill");
+const mongoose = require("mongoose");
+
+function errorStatus(err) {
+  if (err && err.status) return err.status;
+  if (err && (err.name === "CastError" || err.kind === "ObjectId")) return 400;
+  return 500;
+}
 
 exports.listAssessments = async (req, res) => {
   try {
@@ -20,12 +27,15 @@ exports.listAssessments = async (req, res) => {
 
 exports.getAssessment = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: "Invalid assessment id" });
+    }
     const assessment = await Assessment.findById(req.params.id);
     if (!assessment) return res.status(404).json({ message: "Assessment not found" });
     res.json(assessment);
   } catch (err) {
     console.error("getAssessment error:", err);
-    res.status(500).json({ message: "Failed to load assessment" });
+    res.status(errorStatus(err)).json({ message: "Failed to load assessment" });
   }
 };
 
@@ -37,12 +47,16 @@ exports.startAttempt = async (req, res) => {
     res.json({ attempt, next });
   } catch (err) {
     console.error("startAttempt error:", err);
-    res.status(500).json({ message: err.message || "Failed to start assessment" });
+    const status = errorStatus(err);
+    res.status(status).json({ message: status < 500 ? err.message : "Failed to start assessment" });
   }
 };
 
 exports.getAttempt = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.attemptId)) {
+      return res.status(400).json({ message: "Invalid attempt id" });
+    }
     const attempt = await AssessmentAttempt.findOne({
       _id: req.params.attemptId,
       user: req.user.id,
@@ -57,7 +71,7 @@ exports.getAttempt = async (req, res) => {
     res.json({ attempt, assessment, next });
   } catch (err) {
     console.error("getAttempt error:", err);
-    res.status(500).json({ message: "Failed to load attempt" });
+    res.status(errorStatus(err)).json({ message: "Failed to load attempt" });
   }
 };
 
@@ -67,7 +81,7 @@ exports.submitAnswer = async (req, res) => {
     const { questionId, answer, timeSpentSeconds, hintsUsed } = req.body;
 
     const result = await adaptiveService.submitAnswer(
-      attemptId, questionId, answer, timeSpentSeconds || 0, hintsUsed || 0
+      attemptId, questionId, answer, timeSpentSeconds || 0, hintsUsed || 0, req.user.id
     );
 
     const attempt = await AssessmentAttempt.findById(attemptId);
@@ -84,17 +98,19 @@ exports.submitAnswer = async (req, res) => {
     res.json({ ...result, next, isComplete });
   } catch (err) {
     console.error("submitAnswer error:", err);
-    res.status(500).json({ message: err.message || "Failed to submit answer" });
+    const status = errorStatus(err);
+    res.status(status).json({ message: status < 500 ? err.message : "Failed to submit answer" });
   }
 };
 
 exports.completeAttempt = async (req, res) => {
   try {
-    const result = await adaptiveService.completeAttempt(req.params.attemptId);
+    const result = await adaptiveService.completeAttempt(req.params.attemptId, req.user.id);
     res.json(result);
   } catch (err) {
     console.error("completeAttempt error:", err);
-    res.status(500).json({ message: "Failed to complete attempt" });
+    const status = errorStatus(err);
+    res.status(status).json({ message: status < 500 ? err.message : "Failed to complete attempt" });
   }
 };
 
@@ -104,7 +120,8 @@ exports.getResult = async (req, res) => {
     res.json(result);
   } catch (err) {
     console.error("getResult error:", err);
-    res.status(500).json({ message: "Failed to load result" });
+    const status = errorStatus(err);
+    res.status(status).json({ message: status < 500 ? err.message : "Failed to load result" });
   }
 };
 

@@ -1,12 +1,17 @@
 const Project = require("../models/Project");
-const { validateProjectFiles, normalizePath } = require("../utils/pathValidator");
+const {
+  validateProjectFiles,
+  validateFilePath,
+  normalizePath,
+} = require("../utils/pathValidator");
+const { runInSandbox } = require("../utils/sandbox");
 const multer = require("multer");
 const path = require("path");
 const archiver = require("archiver");
 const fs = require("fs");
 const os = require("os");
 
-const upload = multer({ dest: path.join(os.tmpdir(), "voxcode-imports"), limits: { fileSize: 5 * 1024 * 1024, files: 500 } });
+const upload = multer({ dest: path.join(os.tmpdir(), "voxcode-imports"), preservePath: true, limits: { fileSize: 5 * 1024 * 1024, files: 500 } });
 
 const TEXT_EXTENSIONS = new Set([
   "js", "jsx", "ts", "tsx", "py", "java", "cpp", "c", "h", "hpp",
@@ -336,9 +341,15 @@ async function createFolder(req, res) {
     const project = await Project.findProject(userId, id);
     if (!project) return res.status(404).json({ message: "Project not found." });
 
+    if (parentPath !== undefined && parentPath !== null && String(parentPath).trim() !== "") {
+      const parentCheck = validateFilePath(parentPath);
+      if (!parentCheck.valid) return res.status(400).json({ message: parentCheck.error });
+    }
     const parent = parentPath ? normalizePath(parentPath) : "";
     const folderPath = parent ? `${parent}/${name.trim()}` : name.trim();
     const normalizedPath = normalizePath(folderPath);
+    const pathCheck = validateFilePath(normalizedPath);
+    if (!pathCheck.valid) return res.status(400).json({ message: pathCheck.error });
 
     const existing = (project.files || []).find((f) => f.path === normalizedPath);
     if (existing) return res.status(400).json({ message: "A file or folder with that name already exists." });
@@ -366,9 +377,15 @@ async function createFileInProject(req, res) {
     const project = await Project.findProject(userId, id);
     if (!project) return res.status(404).json({ message: "Project not found." });
 
+    if (parentPath !== undefined && parentPath !== null && String(parentPath).trim() !== "") {
+      const parentCheck = validateFilePath(parentPath);
+      if (!parentCheck.valid) return res.status(400).json({ message: parentCheck.error });
+    }
     const parent = parentPath ? normalizePath(parentPath) : "";
     const filePath = parent ? `${parent}/${name.trim()}` : name.trim();
     const normalizedPath = normalizePath(filePath);
+    const pathCheck = validateFilePath(normalizedPath);
+    if (!pathCheck.valid) return res.status(400).json({ message: pathCheck.error });
 
     const existing = (project.files || []).find((f) => f.path === normalizedPath);
     if (existing) return res.status(400).json({ message: "A file or folder with that name already exists." });
@@ -460,10 +477,11 @@ async function deleteFileFolder(req, res) {
 
     if (item.isFolder) {
       const prefix = targetPath + "/";
-      const removed = (project.files || []).filter((f) => f.path !== targetPath && !f.path.startsWith(prefix));
+      const isInFolder = (f) => f.path === targetPath || f.path.startsWith(prefix);
+      const removed = (project.files || []).filter(isInFolder);
       deletedFiles = removed.filter((f) => !f.isFolder).length;
       deletedFolders = removed.filter((f) => f.isFolder).length;
-      project.files = (project.files || []).filter((f) => f.path === targetPath || !f.path.startsWith(prefix));
+      project.files = (project.files || []).filter((f) => !isInFolder(f));
     } else {
       project.files = (project.files || []).filter((f) => f.path !== targetPath);
       deletedFiles = 1;
@@ -592,6 +610,10 @@ async function moveFileFolder(req, res) {
     const item = (project.files || []).find((f) => f.path === sourcePath);
     if (!item) return res.status(404).json({ message: "File or folder not found." });
 
+    if (destinationPath !== undefined && destinationPath !== null && String(destinationPath).trim() !== "") {
+      const destCheck = validateFilePath(destinationPath);
+      if (!destCheck.valid) return res.status(400).json({ message: destCheck.error });
+    }
     const dest = destinationPath ? normalizePath(destinationPath) : "";
     const itemName = sourcePath.split("/").pop();
     const newPath = dest ? `${dest}/${itemName}` : itemName;
@@ -668,6 +690,11 @@ async function importPreview(req, res) {
 
     for (const file of files) {
       const relativePath = file.originalname;
+      const pathCheck = validateFilePath(relativePath);
+      if (!pathCheck.valid) {
+        excluded.push({ path: relativePath, reason: pathCheck.error });
+        continue;
+      }
       const basename = relativePath.split("/").pop() || relativePath;
 
       if (shouldExcludePath(relativePath)) {
@@ -745,6 +772,12 @@ async function importFiles(req, res) {
 
     for (const file of req.files) {
       const relativePath = file.originalname;
+      const pathCheck = validateFilePath(relativePath);
+      if (!pathCheck.valid) {
+        skipped.push(relativePath);
+        fs.unlinkSync(file.path);
+        continue;
+      }
       const safePath = normalizePath(relativePath);
 
       if (shouldExcludePath(relativePath)) {
@@ -888,23 +921,9 @@ async function runCode(req, res) {
     if (!file) return res.status(404).json({ message: "File not found." });
     const content = file.content || "";
     const lang = file.language || detectLang(file.name);
-    // Simple JS execution via vm, others return placeholder
+    // Simple JS execution via isolated vm context, others return placeholder
     if (lang === "javascript" || lang === "plaintext" && file.name.endsWith(".js")) {
-      const vm = require("vm");
-      let output = "";
-      let error = null;
-      const sandbox = {
-        console: { log: (...args) => { output += args.map(a => typeof a === "object" ? JSON.stringify(a) : String(a)).join(" ") + "\n"; } },
-        setTimeout, setInterval, clearTimeout, clearInterval,
-      };
-      try {
-        const script = new vm.Script(content, { timeout: 2000 });
-        const context = vm.createContext(sandbox);
-        const result = script.runInContext(context, { timeout: 2000 });
-        if (result !== undefined) output += String(result) + "\n";
-      } catch (e) {
-        error = e.message;
-      }
+      const { output, error } = runInSandbox(content, 2000);
       return res.json({ output: output.trim(), error, language: lang, file: targetPath });
     }
     // For other languages, return content preview as output

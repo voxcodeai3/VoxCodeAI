@@ -1,5 +1,10 @@
 const InterviewSession = require("../models/InterviewSession");
 const LearnerProfile = require("../models/LearnerProfile");
+const mongoose = require("mongoose");
+
+function hasValidId(id) {
+  return id && mongoose.Types.ObjectId.isValid(id);
+}
 const { buildLearnerContext } = require("../services/memoryService");
 const interviewService = require("../services/interviewService");
 const { recordInterviewComplete } = require("../services/analyticsService");
@@ -90,6 +95,7 @@ async function getActiveInterview(req, res) {
 
 async function getInterview(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid interview id." });
     const session = await InterviewSession.findOne({ _id: req.params.id, user: req.user.id });
     if (!session) return res.status(404).json({ message: "Interview not found." });
     return res.json({ session: formatSession(session) });
@@ -103,6 +109,7 @@ async function getInterview(req, res) {
 
 async function updateInterview(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid interview id." });
     const session = await InterviewSession.findOne({ _id: req.params.id, user: req.user.id });
     if (!session) return res.status(404).json({ message: "Interview not found." });
     if (session.status === "completed" || session.status === "abandoned") {
@@ -116,10 +123,16 @@ async function updateInterview(req, res) {
     }
 
     if (body.currentQuestionIndex !== undefined) {
+      if (!Number.isInteger(body.currentQuestionIndex) || body.currentQuestionIndex < 0) {
+        return res.status(400).json({ message: "currentQuestionIndex must be a non-negative integer." });
+      }
       session.currentQuestionIndex = body.currentQuestionIndex;
     }
 
     if (body.followUpCount !== undefined) {
+      if (!Number.isInteger(body.followUpCount) || body.followUpCount < 0) {
+        return res.status(400).json({ message: "followUpCount must be a non-negative integer." });
+      }
       session.followUpCount = body.followUpCount;
     }
 
@@ -135,6 +148,7 @@ async function updateInterview(req, res) {
 
 async function generateInterviewQuestion(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid interview id." });
     const session = await InterviewSession.findOne({ _id: req.params.id, user: req.user.id });
     if (!session) return res.status(404).json({ message: "Interview not found." });
     if (session.status === "completed" || session.status === "abandoned") {
@@ -184,6 +198,7 @@ async function generateInterviewQuestion(req, res) {
 
 async function submitAnswer(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid interview id." });
     const session = await InterviewSession.findOne({ _id: req.params.id, user: req.user.id });
     if (!session) return res.status(404).json({ message: "Interview not found." });
     if (session.status === "completed" || session.status === "abandoned") {
@@ -303,6 +318,7 @@ async function submitAnswer(req, res) {
 
 async function completeInterview(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid interview id." });
     const session = await InterviewSession.findOne({ _id: req.params.id, user: req.user.id });
     if (!session) return res.status(404).json({ message: "Interview not found." });
     if (session.status === "completed" || session.status === "abandoned") {
@@ -390,6 +406,7 @@ async function completeInterview(req, res) {
 
 async function pauseInterview(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid interview id." });
     const session = await InterviewSession.findOne({ _id: req.params.id, user: req.user.id });
     if (!session) return res.status(404).json({ message: "Interview not found." });
     if (session.status !== "active") {
@@ -410,6 +427,7 @@ async function pauseInterview(req, res) {
 
 async function resumeInterview(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid interview id." });
     const session = await InterviewSession.findOne({ _id: req.params.id, user: req.user.id });
     if (!session) return res.status(404).json({ message: "Interview not found." });
     if (session.status !== "paused") {
@@ -437,6 +455,7 @@ async function resumeInterview(req, res) {
 
 async function deleteInterview(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid interview id." });
     const session = await InterviewSession.findOneAndDelete({ _id: req.params.id, user: req.user.id });
     if (!session) return res.status(404).json({ message: "Interview not found." });
     return res.json({ message: "Interview deleted." });

@@ -296,32 +296,19 @@ async function generateResponse({
       return { reply, code, responseMode };
     } catch (err) {
       const category = categorizeError(err);
+      modelManager.recordFailure(model.id, category, err);
 
-      if (category === "RATE_LIMITED") {
-        // Put this model to sleep and try the next one.
-        modelManager.markRateLimited(model.id, category);
-        continue;
-      }
-
-      if (isRetryable(category)) {
-        // Temporary failure — mark error, try next model.
-        modelManager.markError(model.id, category);
-        continue;
-      }
-
-      // Non-retryable error (auth, bad request) — mark unavailable,
-      // but still try remaining models in case they work.
-      modelManager.markUnavailable(model.id, category);
-
-      // If it's a config error and this was the only model, throw immediately.
+      // With a single model, surface the real problem instead of a generic
+      // "temporarily unavailable" when the configuration is wrong.
       if (modelManager.size === 1) {
-        if (category === "AUTH_ERROR") {
+        if (category === "AUTH_ERROR" || category === "CONFIG_ERROR") {
           const err2 = new Error("AI_NOT_CONFIGURED");
           err2.code = "AI_NOT_CONFIGURED";
           throw err2;
         }
-        throw err;
+        if (!isRetryable(category)) throw err;
       }
+      // Otherwise keep trying the remaining models.
     }
   }
 
@@ -425,9 +412,7 @@ Vary the question - do not use generic or repeated patterns. Be specific and pra
       };
     } catch (err) {
       const category = categorizeError(err);
-      if (category === "RATE_LIMITED") { modelManager.markRateLimited(model.id, category); continue; }
-      if (isRetryable(category)) { modelManager.markError(model.id, category); continue; }
-      modelManager.markUnavailable(model.id, category);
+      modelManager.recordFailure(model.id, category, err);
       if (modelManager.size === 1) throw err;
     }
   }
@@ -498,9 +483,7 @@ ${learnerContext ? `Learner: ${learnerContext}` : ""}`;
       };
     } catch (err) {
       const category = categorizeError(err);
-      if (category === "RATE_LIMITED") { modelManager.markRateLimited(model.id, category); continue; }
-      if (isRetryable(category)) { modelManager.markError(model.id, category); continue; }
-      modelManager.markUnavailable(model.id, category);
+      modelManager.recordFailure(model.id, category, err);
       if (modelManager.size === 1) throw err;
     }
   }

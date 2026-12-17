@@ -38,14 +38,38 @@ exports.getResume = async (req, res) => {
         }
       }
     }
-    const completedCount = mem.completedLessons?.length || 0;
+    const completedIds = (mem.completedLessons || []).map((id) => id.toString());
+    const completedCount = new Set(completedIds).size;
+
+    // Compute progress over the active path's published lessons.
+    let totalLessons = 0;
+    let progressPercent = 0;
+    const activePathId = mem.activeLearningPath?._id || mem.activeLearningPath;
+    if (activePathId) {
+      const pathStages = await Stage.find({ learningPath: activePathId }).select("_id").lean();
+      const stageIds = pathStages.map((s) => s._id);
+      if (stageIds.length > 0) {
+        const pathTopics = await Topic.find({ stage: { $in: stageIds } }).select("_id").lean();
+        const topicIds = pathTopics.map((t) => t._id);
+        if (topicIds.length > 0) {
+          const pathLessons = await Lesson.find({ topic: { $in: topicIds } }).select("_id").lean();
+          const pathLessonIds = new Set(pathLessons.map((l) => l._id.toString()));
+          totalLessons = pathLessonIds.size;
+          const completedInPath = completedIds.filter((id) => pathLessonIds.has(id)).length;
+          progressPercent = totalLessons > 0
+            ? Math.min(100, Math.round((completedInPath / totalLessons) * 100))
+            : 0;
+        }
+      }
+    }
+
     res.json({
       hasProgress: true,
       currentLesson: lesson,
       currentStage: stage,
       learningPath: path,
       activeLearningPath: mem.activeLearningPath,
-      progressPercent: 0, // could compute
+      progressPercent,
       completedLessons: completedCount,
     });
   } catch (err) {
@@ -63,18 +87,36 @@ exports.updateProgress = async (req, res) => {
     const lesson = await Lesson.findById(lessonId);
     if (!lesson) return res.status(404).json({ message: "Lesson not found" });
 
+    if (stageId !== undefined && stageId !== null && stageId !== "" && !mongoose.Types.ObjectId.isValid(stageId)) {
+      return res.status(400).json({ message: "Invalid stageId" });
+    }
+    if (pathId !== undefined && pathId !== null && pathId !== "" && !mongoose.Types.ObjectId.isValid(pathId)) {
+      return res.status(400).json({ message: "Invalid pathId" });
+    }
+
+    let derivedStageId = null;
+    let derivedPathId = null;
+    if (lesson.topic) {
+      const lessonTopic = await Topic.findById(lesson.topic).lean();
+      if (lessonTopic?.stage) {
+        derivedStageId = lessonTopic.stage;
+        const lessonStage = await Stage.findById(lessonTopic.stage).lean();
+        if (lessonStage?.learningPath) derivedPathId = lessonStage.learningPath;
+      }
+    }
+    if (stageId && derivedStageId && stageId.toString() !== derivedStageId.toString()) {
+      return res.status(400).json({ message: "stageId does not contain this lesson" });
+    }
+    if (pathId && derivedPathId && pathId.toString() !== derivedPathId.toString()) {
+      return res.status(400).json({ message: "pathId does not contain this lesson" });
+    }
+
     const mem = await LearningMemory.findOrCreate(userId);
     mem.currentLesson = lessonId;
-    if (stageId && mongoose.Types.ObjectId.isValid(stageId)) mem.currentStage = stageId;
-    else if (lesson.topic) {
-      const topic = await Topic.findById(lesson.topic).lean();
-      if (topic?.stage) mem.currentStage = topic.stage;
-    }
-    if (pathId && mongoose.Types.ObjectId.isValid(pathId)) mem.activeLearningPath = pathId;
-    else if (mem.currentStage) {
-      const st = await Stage.findById(mem.currentStage).lean();
-      if (st?.learningPath) mem.activeLearningPath = st.learningPath;
-    }
+    if (stageId) mem.currentStage = stageId;
+    else if (derivedStageId) mem.currentStage = derivedStageId;
+    if (pathId) mem.activeLearningPath = pathId;
+    else if (derivedPathId) mem.activeLearningPath = derivedPathId;
 
     if (status === "completed" && !mem.completedLessons.find(id => id.toString() === lessonId)) {
       mem.completedLessons.push(lessonId);
@@ -119,8 +161,18 @@ exports.saveExercise = async (req, res) => {
   try {
     const userId = req.user.id;
     const { lessonId, exerciseId, passed, score, topic } = req.body;
+    if (lessonId !== undefined && lessonId !== null && lessonId !== "") {
+      if (!mongoose.Types.ObjectId.isValid(lessonId)) return res.status(400).json({ message: "Invalid lessonId" });
+    }
+    let normalizedScore = 0;
+    if (score !== undefined && score !== null) {
+      if (typeof score !== "number" || !Number.isFinite(score)) {
+        return res.status(400).json({ message: "score must be a number" });
+      }
+      normalizedScore = score;
+    }
     const mem = await LearningMemory.findOrCreate(userId);
-    mem.exerciseResults.push({ exerciseId: exerciseId || `ex-${Date.now()}`, lessonId, topic, passed: !!passed, score: score || 0 });
+    mem.exerciseResults.push({ exerciseId: exerciseId || `ex-${Date.now()}`, lessonId, topic, passed: !!passed, score: normalizedScore });
     mem.lastActivity = new Date();
     await mem.save();
     // Centralized weak/strong tracking (Step 7)
@@ -167,6 +219,24 @@ exports.saveProjectProgress = async (req, res) => {
   try {
     const userId = req.user.id;
     const { projectId, title, status, completedTasks, totalTasks } = req.body;
+    if (status !== undefined && !["not_started", "in_progress", "completed"].includes(status)) {
+      return res.status(400).json({ message: "Invalid status" });
+    }
+    for (const [label, value] of [["completedTasks", completedTasks], ["totalTasks", totalTasks]]) {
+      if (value !== undefined && (typeof value !== "number" || !Number.isFinite(value) || value < 0)) {
+        return res.status(400).json({ message: `${label} must be a non-negative number` });
+      }
+    }
+    if (projectId !== undefined && projectId !== null && projectId !== "") {
+      if (!mongoose.Types.ObjectId.isValid(projectId)) {
+        return res.status(400).json({ message: "Invalid projectId" });
+      }
+      const Project = require("../models/Project");
+      const ownProject = await Project.findOne({ _id: projectId, user: userId }).lean();
+      if (!ownProject) {
+        return res.status(404).json({ message: "Project not found" });
+      }
+    }
     const mem = await LearningMemory.findOrCreate(userId);
     const idx = mem.projectProgress.findIndex(p => (p.projectId && projectId && p.projectId.toString() === projectId) || p.title === title);
     if (idx >= 0) {

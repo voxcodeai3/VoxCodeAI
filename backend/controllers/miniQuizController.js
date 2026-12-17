@@ -47,9 +47,11 @@ exports.startQuiz = async (req, res) => {
       stage = await Stage.findById(topic.stage).lean();
       pathId = learningPathId || stage?.learningPath;
       if (!pathId || !isValidId(pathId)) return res.status(400).json({ message: "learningPathId required" });
-      // validate topic belongs to path
-      if (stage.learningPath.toString() !== pathId.toString()) {
+      if (!stage || !stage.learningPath || stage.learningPath.toString() !== pathId.toString()) {
         return res.status(400).json({ message: "Topic does not belong to path" });
+      }
+      if ((topic.status && topic.status !== "published") || (stage.status && stage.status !== "published")) {
+        return res.status(400).json({ message: "Topic is not available in published roadmap" });
       }
     }
 
@@ -104,6 +106,8 @@ exports.startQuiz = async (req, res) => {
     res.status(201).json({ quiz: sanitizeQuiz(quiz, false) });
   } catch (err) {
     console.error("startQuiz error:", err);
+    const status = err.status || 500;
+    if (status === 400 || status === 404) return res.status(status).json({ message: err.message });
     res.status(500).json({ message: "Failed to start quiz" });
   }
 };

@@ -67,6 +67,7 @@ projectSchema.statics.findByUser = function (userId) {
 };
 
 projectSchema.statics.findProject = function (userId, projectId) {
+  if (!mongoose.Types.ObjectId.isValid(projectId)) return Promise.resolve(null);
   return this.findOne({ _id: projectId, user: userId });
 };
 

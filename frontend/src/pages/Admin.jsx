@@ -28,6 +28,9 @@ import {
   Mic,
   Bot,
   UserCog,
+  RefreshCw,
+  Play,
+  RotateCcw,
 } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import api from "../services/api";
@@ -947,6 +950,196 @@ function AdminCard({ a, canManage, onEditPerms, onRemove }) {
   );
 }
 
+// ── AI Model Status ──
+const AI_STATUS_STYLES = {
+  AVAILABLE: "bg-emerald-500/10 text-emerald-300 border-emerald-500/20",
+  IN_USE: "bg-cyan-500/10 text-cyan-300 border-cyan-500/20",
+  SLEEPING: "bg-amber-500/10 text-amber-300 border-amber-500/20",
+  UNAVAILABLE: "bg-rose-500/10 text-rose-300 border-rose-500/20",
+};
+
+function formatRetry(ms) {
+  if (!ms || ms <= 0) return null;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `retries in ${seconds}s`;
+  return `retries in ${Math.round(seconds / 60)}m`;
+}
+
+function AiModelsCard({ canManageSettings, showToast }) {
+  const [models, setModels] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [resetting, setResetting] = useState(false);
+  const [error, setError] = useState(null);
+
+  const load = useCallback(async () => {
+    if (!canManageSettings) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const r = await api.get("/admin/ai/models");
+      setModels(r.data.models || []);
+    } catch (e) {
+      setError(e.response?.data?.message || "Unable to load AI model status.");
+    } finally {
+      setLoading(false);
+    }
+  }, [canManageSettings]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const runTest = async () => {
+    if (testing) return;
+    setTesting(true);
+    try {
+      const r = await api.post("/admin/ai/models/test");
+      setModels(r.data.models || []);
+      showToast({ text: r.data.message || "Model test finished." });
+    } catch (e) {
+      showToast({
+        type: "error",
+        text: e.response?.data?.message || "Failed to test AI models.",
+      });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const resetStatuses = async () => {
+    if (resetting) return;
+    setResetting(true);
+    try {
+      const r = await api.post("/admin/ai/models/reset");
+      setModels(r.data.models || []);
+      showToast({ text: r.data.message || "AI model status reset." });
+    } catch (e) {
+      showToast({
+        type: "error",
+        text: e.response?.data?.message || "Failed to reset AI model status.",
+      });
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+        <h3 className="text-white/80 text-sm font-medium flex items-center gap-2">
+          <Bot className="h-4 w-4 text-purple-400/60" />
+          AI Models
+        </h3>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={load}
+            disabled={loading || !canManageSettings}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.04] border border-white/[0.08] px-2.5 py-1.5 text-[11px] text-white/60 hover:bg-white/[0.07] disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </button>
+          <button
+            onClick={runTest}
+            disabled={testing || !canManageSettings}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500/15 border border-cyan-500/20 px-2.5 py-1.5 text-[11px] text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-50"
+          >
+            {testing ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Play className="h-3 w-3" />
+            )}
+            Test
+          </button>
+          <button
+            onClick={resetStatuses}
+            disabled={resetting || !canManageSettings}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/10 border border-amber-500/20 px-2.5 py-1.5 text-[11px] text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+          >
+            {resetting ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3 w-3" />
+            )}
+            Reset
+          </button>
+        </div>
+      </div>
+
+      {!canManageSettings ? (
+        <p className="text-amber-300/60 text-xs border border-amber-500/15 bg-amber-500/5 rounded-lg px-3 py-2">
+          You do not have permission to view AI model status.
+        </p>
+      ) : error ? (
+        <div className="text-center py-4">
+          <p className="text-rose-300/70 text-xs mb-2">{error}</p>
+          <button
+            onClick={load}
+            className="text-cyan-400 text-xs hover:underline"
+          >
+            Try again
+          </button>
+        </div>
+      ) : models === null ? (
+        <div className="flex items-center gap-2 text-white/40 text-xs">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          Loading model status...
+        </div>
+      ) : models.length === 0 ? (
+        <p className="text-amber-300/60 text-xs border border-amber-500/15 bg-amber-500/5 rounded-lg px-3 py-2">
+          No AI models are configured. Add AI_MODEL_N_* variables to the
+          backend environment.
+        </p>
+      ) : (
+        <div className="space-y-2">
+          {models.map((m) => (
+            <div
+              key={m.id}
+              className="rounded-lg bg-white/[0.03] border border-white/[0.06] px-3 py-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="text-white/80 text-xs font-medium truncate">
+                    {m.name || m.id}
+                  </p>
+                  <p className="text-white/30 text-[11px] truncate">
+                    {m.id} · {m.provider || "provider not set"} · priority{" "}
+                    {m.priority}
+                  </p>
+                </div>
+                <span
+                  className={`shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-medium ${
+                    AI_STATUS_STYLES[m.status] ||
+                    "bg-white/5 text-white/50 border-white/10"
+                  }`}
+                >
+                  {m.status}
+                </span>
+              </div>
+              {(m.lastError || m.lastErrorMessage) && (
+                <p className="mt-1.5 text-[11px] text-rose-300/70 break-words">
+                  {m.lastError}
+                  {m.lastErrorMessage ? `: ${m.lastErrorMessage}` : ""}
+                </p>
+              )}
+              {m.retryInMs > 0 && (
+                <p className="mt-1 text-[10px] text-amber-300/60">
+                  {formatRetry(m.retryInMs)}
+                </p>
+              )}
+            </div>
+          ))}
+          <p className="text-white/20 text-[10px]">
+            Unavailable models retry automatically after 15 minutes.
+            Rate-limited models back off from 1 minute up to 1 hour.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Settings Tab ──
 function SettingsTab({ user, perms, onProfileUpdated, showToast }) {
   const canManageSettings =
@@ -1348,6 +1541,11 @@ function SettingsTab({ user, perms, onProfileUpdated, showToast }) {
           )
         )}
       </div>
+
+      <AiModelsCard
+        canManageSettings={canManageSettings}
+        showToast={showToast}
+      />
     </div>
   );
 }

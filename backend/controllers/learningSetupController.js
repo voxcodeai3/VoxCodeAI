@@ -110,6 +110,7 @@ exports.startLearning = async (req, res) => {
     });
   } catch (err) {
     console.error("startLearning error:", err);
-    res.status(500).json({ message: "Failed to start learning" });
+    const status = err.status === 404 ? 404 : err.status === 400 ? 400 : 500;
+    res.status(status).json({ message: status === 404 ? err.message : "Failed to start learning" });
   }
 };

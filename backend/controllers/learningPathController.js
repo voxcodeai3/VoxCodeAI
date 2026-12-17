@@ -1,4 +1,5 @@
 const LearningPath = require("../models/LearningPath");
+const mongoose = require("mongoose");
 const { Course, CourseModule, Lesson } = require("../models/Course");
 
 exports.listPaths = async (req, res) => {
@@ -36,7 +37,10 @@ exports.listPaths = async (req, res) => {
 
 exports.getPath = async (req, res) => {
   try {
-    const path = await LearningPath.findOne({ _id: req.params.id, status: "published" });
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: "Invalid learning path id" });
+    }
+    const path = await LearningPath.findOne({ _id: req.params.id, status: "published", active: { $ne: false } });
     if (!path) return res.status(404).json({ message: "Learning path not found" });
 
     const coursesWithMeta = await Promise.all(

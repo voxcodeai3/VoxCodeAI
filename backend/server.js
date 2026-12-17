@@ -2,6 +2,7 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
+const PlatformSettings = require("./models/PlatformSettings");
 const authRoutes = require("./routes/authRoutes");
 const aiRoutes = require("./routes/aiRoutes");
 const conversationRoutes = require("./routes/conversationRoutes");
@@ -36,6 +37,35 @@ app.use(cors({
   credentials: true
 }));
 app.use(express.json());
+
+// Enforce platform-wide maintenance mode and AI teacher availability.
+// Admin/platform endpoints remain reachable so admins can restore service.
+app.use("/api", async (req, res, next) => {
+  try {
+    if (req.path === "/test" || req.path.startsWith("/admin") || req.path.startsWith("/platform")) {
+      return next();
+    }
+    if (mongoose.connection.readyState !== 1) return next();
+
+    const settings = await PlatformSettings.getSettings();
+    if (settings.maintenanceMode) {
+      return res.status(503).json({
+        message: "The platform is currently under maintenance. Please try again later.",
+        code: "MAINTENANCE_MODE",
+      });
+    }
+    if (req.path.startsWith("/ai") && settings.aiTeacherEnabled === false) {
+      return res.status(503).json({
+        message: "AI teacher is currently disabled.",
+        code: "AI_TEACHER_DISABLED",
+      });
+    }
+    return next();
+  } catch (err) {
+    console.error("Platform enforcement error:", err.message);
+    return next();
+  }
+});
 
 app.get("/api/test", (req, res) => {
   res.json({ message: "VoxCode backend is running" });
@@ -102,7 +132,18 @@ app.use("/api/projects", versionRoutes);
 // Project management routes (JWT protected)
 app.use("/api/projects", projectRoutes);
 
+// Unknown API routes return JSON 404 instead of Express HTML.
+app.use("/api", (req, res) => {
+  res.status(404).json({ message: "API route not found." });
+});
+
 app.use((err, req, res, next) => {
+  if (err.type === "entity.parse.failed" || (err instanceof SyntaxError && err.status === 400)) {
+    return res.status(400).json({ message: "Invalid JSON payload." });
+  }
+  if (err.type === "entity.too.large" || err.status === 413) {
+    return res.status(413).json({ message: "Request payload too large." });
+  }
   if (err.code === "LIMIT_FILE_SIZE") {
     return res.status(400).json({ message: "File too large. Maximum 5MB per file." });
   }

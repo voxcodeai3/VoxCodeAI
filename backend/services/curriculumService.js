@@ -64,7 +64,11 @@ exports.getAllGoals = () => [
 
 exports.createLearningPathFromStack = async (userId, stackSlug, experienceLevel) => {
   const stack = await Stack.findBySlug(stackSlug);
-  if (!stack) throw new Error("Stack not found");
+  if (!stack) {
+    const err = new Error("Stack not found");
+    err.status = 404;
+    throw err;
+  }
 
   const existing = await LearningPath.findOne({ slug: `user-${userId}-${stackSlug}` });
   if (existing) return existing;

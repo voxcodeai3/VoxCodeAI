@@ -8,7 +8,6 @@
 const {
   modelManager,
   categorizeError,
-  isRetryable,
   normalizeBaseUrl,
 } = require("./modelManager");
 
@@ -136,15 +135,7 @@ async function callAIWithFailover(systemPrompt, history, message) {
       return raw;
     } catch (err) {
       const category = categorizeError(err);
-      if (category === "RATE_LIMITED") {
-        modelManager.markRateLimited(model.id, category);
-        continue;
-      }
-      if (isRetryable(category)) {
-        modelManager.markError(model.id, category);
-        continue;
-      }
-      modelManager.markUnavailable(model.id, category);
+      modelManager.recordFailure(model.id, category, err);
       if (modelManager.size === 1) throw err;
     }
   }

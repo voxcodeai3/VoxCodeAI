@@ -30,11 +30,22 @@ exports.postEvent = async (req, res) => {
     if (pid && topicId) {
       const Topic = require("../models/Topic");
       const Stage = require("../models/Stage");
+      const LearningPath = require("../models/LearningPath");
       const t = await Topic.findById(topicId).lean();
       if (!t) return res.status(404).json({ message: "Topic not found" });
+      if (t.status && t.status !== "published") {
+        return res.status(400).json({ message: "Topic is not available in published roadmap" });
+      }
       const st = await Stage.findById(t.stage).lean();
-      if (!st || st.learningPath.toString() !== pid.toString()) {
+      if (!st || !st.learningPath || st.learningPath.toString() !== pid.toString()) {
         return res.status(400).json({ message: "Topic does not belong to path" });
+      }
+      if (st.status && st.status !== "published") {
+        return res.status(400).json({ message: "Topic is not available in published roadmap" });
+      }
+      const path = await LearningPath.findById(pid).lean();
+      if (!path || (path.status && path.status !== "published") || path.active === false) {
+        return res.status(400).json({ message: "Learning path is not available" });
       }
     }
     await recordEvent(userId, {

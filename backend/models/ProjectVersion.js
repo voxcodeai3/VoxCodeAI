@@ -6,6 +6,7 @@ const versionFileSchema = new mongoose.Schema(
     path: { type: String, required: true },
     content: { type: String, default: "" },
     language: { type: String, default: "plaintext" },
+    isFolder: { type: Boolean, default: false },
   },
   { _id: false }
 );
@@ -72,6 +73,9 @@ projectVersionSchema.statics.findForProject = function (projectId) {
 };
 
 projectVersionSchema.statics.findVersion = function (projectId, versionId) {
+  if (!mongoose.Types.ObjectId.isValid(projectId) || !mongoose.Types.ObjectId.isValid(versionId)) {
+    return Promise.resolve(null);
+  }
   return this.findOne({ _id: versionId, project: projectId });
 };
 

@@ -1,5 +1,5 @@
 /**
- * VoxCode Model Manager — multi-model pool with failover and 1-hour sleep.
+ * VoxCode Model Manager — multi-model pool with failover and backoff.
  *
  * Reads model configuration from numbered env vars:
  *   AI_MODEL_N_PROVIDER, AI_MODEL_N_NAME, AI_MODEL_N_API_KEY,
@@ -8,14 +8,19 @@
  * Falls back to legacy single-model vars when no numbered vars exist:
  *   AI_PROVIDER, AI_MODEL, AI_API_KEY, AI_BASE_URL
  *
- * Runtime state (sleep timers, errors) is persisted to disk so rate-limited
- * models stay asleep across server restarts.
+ * Runtime state (backoff timers, last error) is persisted to disk so
+ * rate-limited models stay asleep across server restarts.
  */
 
 const fs = require("fs");
 const path = require("path");
 
-const SLEEP_DURATION_MS = 60 * 60 * 1000; // 1 hour
+const SLEEP_DURATION_MS = 60 * 60 * 1000; // max backoff: 1 hour
+const MIN_SLEEP_MS = 60 * 1000; // first rate-limit backoff: 1 minute
+// A model parked as UNAVAILABLE (bad key, deprecated model, …) gets another
+// chance after this long, so a topped-up account or fixed key recovers without
+// a server restart.
+const UNAVAILABLE_RETRY_MS = 15 * 60 * 1000;
 const STATE_FILE = path.join(__dirname, "..", "model-state.json");
 
 /* ── Normalized error categories ───────────────────────────────────────── */
@@ -27,6 +32,7 @@ const ERROR_CATEGORIES = {
   SERVER_ERROR: "SERVER_ERROR",
   AUTH_ERROR: "AUTH_ERROR",
   INVALID_REQUEST: "INVALID_REQUEST",
+  CONFIG_ERROR: "CONFIG_ERROR",
   UNKNOWN: "UNKNOWN",
 };
 
@@ -106,9 +112,14 @@ class ModelManager {
         sleepStartedAt: saved?.sleepStartedAt || null,
         sleepUntil: saved?.sleepUntil || null,
         lastError: saved?.lastError || null,
+        lastErrorMessage: saved?.lastErrorMessage || null,
+        unavailableSince: null,
         lastUsedAt: null,
         consecutiveFailures: 0,
       });
+      console.log(
+        `[ModelManager] ${cfg.id}: provider=${cfg.provider || "(none)"} model=${cfg.name || "(default)"}`,
+      );
     }
 
     // Restore sleeping models whose wake time hasn't passed yet.
@@ -116,11 +127,9 @@ class ModelManager {
     for (const [, m] of this.models) {
       if (m.sleepUntil && m.sleepUntil > now) {
         m.status = "SLEEPING";
-      } else if (m.sleepUntil && m.sleepUntil <= now) {
+      } else if (m.sleepUntil) {
         // Wake time already passed on restart — wake immediately.
-        m.sleepUntil = null;
-        m.sleepStartedAt = null;
-        m.status = "AVAILABLE";
+        this._markHealthy(m);
       }
     }
 
@@ -174,67 +183,88 @@ class ModelManager {
   }
 
   /**
-   * Mark a model as rate-limited and put it to sleep for 1 hour.
+   * Record a failure using the policy that fits its category.
+   * Rate limits back off, auth/config problems park the model, and transient
+   * failures are retried before backing off.
    * @param {string} modelId
-   * @param {string} reason
+   * @param {string} category
+   * @param {Error|string|null} error
    */
-  markRateLimited(modelId, reason = "RATE_LIMITED") {
-    const m = this.models.get(modelId);
-    if (!m) return;
-
-    const now = Date.now();
-    m.status = "SLEEPING";
-    m.sleepStartedAt = now;
-    m.sleepUntil = now + SLEEP_DURATION_MS;
-    m.lastError = reason;
-    m.consecutiveFailures += 1;
-
-    const wakeTime = new Date(m.sleepUntil).toISOString();
-    console.log(`[AI] ${m.id} (${m.provider}/${m.name}) rate limited. Sleeping until ${wakeTime}.`);
-
-    this._saveState();
+  recordFailure(modelId, category, error = null) {
+    if (category === ERROR_CATEGORIES.RATE_LIMITED) {
+      return this.markRateLimited(modelId, category, error);
+    }
+    if (
+      category === ERROR_CATEGORIES.AUTH_ERROR ||
+      category === ERROR_CATEGORIES.INVALID_REQUEST ||
+      category === ERROR_CATEGORIES.CONFIG_ERROR
+    ) {
+      return this.markUnavailable(modelId, category, error);
+    }
+    return this.markError(modelId, category, error);
   }
 
   /**
-   * Mark a model as unavailable (auth error, invalid config, etc.).
-   * It stays in the pool but is never selected.
+   * Mark a model as rate-limited and put it to sleep with exponential backoff
+   * (1 minute → 2 → 4 → 8 … capped at 1 hour). Short backoffs mean a
+   * per-minute free-tier quota recovers quickly instead of an hour of downtime.
    * @param {string} modelId
    * @param {string} reason
+   * @param {Error|string|null} error
    */
-  markUnavailable(modelId, reason = "UNAVAILABLE") {
+  markRateLimited(modelId, reason = "RATE_LIMITED", error = null) {
+    const m = this.models.get(modelId);
+    if (!m) return;
+
+    m.consecutiveFailures += 1;
+    this._sleep(m, reason, error);
+  }
+
+  /**
+   * Mark a model as unavailable (bad key, deprecated model, missing config).
+   * It is retried automatically after UNAVAILABLE_RETRY_MS so a fixed key or
+   * topped-up account recovers without a restart.
+   * @param {string} modelId
+   * @param {string} reason
+   * @param {Error|string|null} error
+   */
+  markUnavailable(modelId, reason = "UNAVAILABLE", error = null) {
     const m = this.models.get(modelId);
     if (!m) return;
 
     m.status = "UNAVAILABLE";
     m.lastError = reason;
+    m.lastErrorMessage = this._describe(error, m.apiKey);
+    m.unavailableSince = Date.now();
     m.consecutiveFailures += 1;
 
     console.log(`[AI] ${m.id} marked unavailable: ${reason}.`);
-
     this._saveState();
   }
 
   /**
    * Mark a model as temporarily errored — it stays AVAILABLE for retry
-   * on the next request (unless it hits the rate-limit threshold).
+   * on the next request (unless it hits the failure threshold).
    * @param {string} modelId
    * @param {string} reason
+   * @param {Error|string|null} error
    */
-  markError(modelId, reason = "UNKNOWN") {
+  markError(modelId, reason = "UNKNOWN", error = null) {
     const m = this.models.get(modelId);
     if (!m) return;
 
-    m.lastError = reason;
     m.consecutiveFailures += 1;
+    m.lastError = reason;
+    m.lastErrorMessage = this._describe(error, m.apiKey);
 
-    // If it keeps failing, put it to sleep.
+    // If it keeps failing, put it to sleep with backoff.
     if (m.consecutiveFailures >= 3) {
-      this.markRateLimited(modelId, reason);
+      this._sleep(m, reason, error);
       return;
     }
 
     // Return to available so the next request can try a different model
-    // (the failover loop in aiService will try the next one anyway).
+    // (the failover loop will try the next one anyway).
     if (m.status === "IN_USE") m.status = "AVAILABLE";
 
     this._saveState();
@@ -254,41 +284,104 @@ class ModelManager {
 
     try {
       await this._probe(m);
-      m.status = "AVAILABLE";
-      m.sleepStartedAt = null;
-      m.sleepUntil = null;
-      m.lastError = null;
-      m.consecutiveFailures = 0;
+      this._markHealthy(m);
       console.log(`[AI] ${m.id} available. Returned to active pool.`);
       this._saveState();
       return true;
     } catch (err) {
       const category = categorizeError(err);
       if (category === ERROR_CATEGORIES.RATE_LIMITED) {
-        // Sleep another hour.
-        const now = Date.now();
-        m.sleepStartedAt = now;
-        m.sleepUntil = now + SLEEP_DURATION_MS;
-        m.lastError = "RATE_LIMITED";
-        const wakeTime = new Date(m.sleepUntil).toISOString();
-        console.log(`[AI] ${m.id} still rate limited. Sleeping until ${wakeTime}.`);
+        // Sleep again with a longer backoff.
+        m.consecutiveFailures += 1;
+        this._sleep(m, "RATE_LIMITED", err);
+        console.log(`[AI] ${m.id} still rate limited.`);
       } else {
-        // Non-rate-limit error — mark unavailable temporarily.
+        // Non-rate-limit error — park it, with automatic retry later.
         m.status = "UNAVAILABLE";
         m.lastError = category;
+        m.lastErrorMessage = this._describe(err, m.apiKey);
+        m.unavailableSince = Date.now();
         console.log(`[AI] ${m.id} health check failed: ${category}. Marked unavailable.`);
+        this._saveState();
       }
-      this._saveState();
       return false;
     }
   }
 
-  /** Snapshot of all model statuses (no secrets). */
-  getStatus() {
+  /**
+   * Actively test every configured model and update its status.
+   * Used by the admin diagnostics panel.
+   * @returns {Promise<Array<{id: string, ok: boolean, category: string|null, message: string|null}>>}
+   */
+  async probeAll() {
+    const results = [];
+    for (const [, m] of this.models) {
+      try {
+        await this._probe(m);
+        this._markHealthy(m);
+        console.log(`[AI] ${m.id} probe OK.`);
+        results.push({ id: m.id, ok: true, category: null, message: null });
+      } catch (err) {
+        const category = categorizeError(err);
+        m.lastError = category;
+        m.lastErrorMessage = this._describe(err, m.apiKey);
+
+        if (category === ERROR_CATEGORIES.RATE_LIMITED) {
+          m.consecutiveFailures += 1;
+          this._sleep(m, category, err);
+        } else if (
+          category === ERROR_CATEGORIES.AUTH_ERROR ||
+          category === ERROR_CATEGORIES.INVALID_REQUEST ||
+          category === ERROR_CATEGORIES.CONFIG_ERROR
+        ) {
+          m.status = "UNAVAILABLE";
+          m.unavailableSince = Date.now();
+        } else if (m.status !== "SLEEPING") {
+          // Transient network/server error — leave it usable.
+          m.status = "AVAILABLE";
+        }
+
+        console.log(`[AI] ${m.id} probe failed: ${category}.`);
+        results.push({
+          id: m.id,
+          ok: false,
+          category,
+          message: m.lastErrorMessage,
+        });
+      }
+    }
+    this._saveState();
+    return results;
+  }
+
+  /**
+   * Reset one model (or all of them) back to AVAILABLE and clear its errors.
+   * @param {string|null} modelId
+   * @returns {number} number of models reset
+   */
+  reset(modelId = null) {
+    const targets = modelId
+      ? [this.models.get(modelId)].filter(Boolean)
+      : [...this.models.values()];
+
+    for (const m of targets) {
+      this._markHealthy(m);
+      console.log(`[AI] ${m.id} status reset by admin.`);
+    }
+    if (targets.length) this._saveState();
+    return targets.length;
+  }
+
+  /**
+   * Snapshot of all model statuses (no secrets).
+   * @param {{ includeDetails?: boolean }} options
+   */
+  getStatus({ includeDetails = false } = {}) {
     this._wakeExpiredModels();
+    const now = Date.now();
     const snapshot = [];
     for (const [, m] of this.models) {
-      snapshot.push({
+      const entry = {
         id: m.id,
         provider: m.provider,
         name: m.name,
@@ -296,34 +389,92 @@ class ModelManager {
         status: m.status,
         lastError: m.lastError,
         sleepUntil: m.sleepUntil ? new Date(m.sleepUntil).toISOString() : null,
-      });
+        retryInMs: m.sleepUntil ? Math.max(0, m.sleepUntil - now) : 0,
+      };
+      if (includeDetails) {
+        entry.lastErrorMessage = m.lastErrorMessage || null;
+        entry.consecutiveFailures = m.consecutiveFailures;
+      }
+      snapshot.push(entry);
     }
     return snapshot.sort((a, b) => a.priority - b.priority);
   }
 
   /* ── Internal helpers ─────────────────────────────────────────────────── */
 
+  /** Put a model to sleep using exponential backoff based on its failures. */
+  _sleep(m, reason, error = null) {
+    const now = Date.now();
+    const failures = Math.max(1, m.consecutiveFailures);
+    const backoff = Math.min(
+      SLEEP_DURATION_MS,
+      MIN_SLEEP_MS * 2 ** Math.min(failures - 1, 10),
+    );
+
+    m.status = "SLEEPING";
+    m.sleepStartedAt = now;
+    m.sleepUntil = now + backoff;
+    m.lastError = reason;
+    m.lastErrorMessage = this._describe(error, m.apiKey);
+
+    const wakeTime = new Date(m.sleepUntil).toISOString();
+    console.log(
+      `[AI] ${m.id} ${reason === "RATE_LIMITED" ? "rate limited" : `failing (${reason})`}. Sleeping ${Math.round(backoff / 1000)}s until ${wakeTime}.`,
+    );
+
+    this._saveState();
+  }
+
+  /** Clear every failure marker and return the model to the pool. */
+  _markHealthy(m) {
+    m.status = "AVAILABLE";
+    m.sleepStartedAt = null;
+    m.sleepUntil = null;
+    m.lastError = null;
+    m.lastErrorMessage = null;
+    m.unavailableSince = null;
+    m.consecutiveFailures = 0;
+  }
+
+  /** Short, redacted error text safe to expose to admins. */
+  _describe(error, apiKey) {
+    const raw = typeof error === "string" ? error : error?.message;
+    if (!raw) return null;
+
+    let text = String(raw).slice(0, 300);
+    if (apiKey) text = text.split(apiKey).join("[redacted]");
+    return text
+      .replace(/sk-[A-Za-z0-9_-]{8,}/g, "[redacted]")
+      .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [redacted]");
+  }
+
   /** Wake any sleeping models whose sleep period has elapsed. */
   _wakeExpiredModels() {
     const now = Date.now();
     for (const [, m] of this.models) {
-      if (m.status !== "SLEEPING") continue;
-      if (!m.sleepUntil) {
-        m.status = "AVAILABLE";
+      if (m.status === "SLEEPING") {
+        if (!m.sleepUntil || m.sleepUntil <= now) {
+          // Backoff elapsed — give the model another chance.
+          this._markHealthy(m);
+        }
         continue;
       }
-      if (m.sleepUntil <= now) {
-        // Sleep period expired — wake the model back to active pool.
-        m.sleepUntil = null;
-        m.sleepStartedAt = null;
-        m.status = "AVAILABLE";
+
+      // Parked models are retried after a cooldown so they recover on their
+      // own once the key/credits/config are fixed.
+      if (
+        m.status === "UNAVAILABLE" &&
+        m.unavailableSince &&
+        m.unavailableSince + UNAVAILABLE_RETRY_MS <= now
+      ) {
+        this._markHealthy(m);
       }
     }
   }
 
   /** Lightweight probe — makes a minimal request to verify the model responds. */
   async _probe(m) {
-    const timeout = 12000;
+    const timeout = 15000;
     const baseUrl = normalizeBaseUrl(m.baseUrl) || "https://api.openai.com/v1";
     const url = `${baseUrl}/chat/completions`;
     const controller = new AbortController();
@@ -337,12 +488,20 @@ class ModelManager {
         },
         body: JSON.stringify({
           model: m.name || "gpt-4o-mini",
-          messages: [{ role: "user", content: "Hi" }],
-          max_tokens: 5,
+          messages: [{ role: "user", content: "ping" }],
+          max_tokens: 16,
+          temperature: 0,
         }),
         signal: controller.signal,
       });
-      if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
+      if (!res.ok) {
+        // Keep the provider's reason — it is what explains 401/402/404/429.
+        const body = await res.text().catch(() => "");
+        throw Object.assign(
+          new Error(`HTTP ${res.status}: ${body.slice(0, 200)}`),
+          { status: res.status },
+        );
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -357,6 +516,7 @@ class ModelManager {
         sleepStartedAt: m.sleepStartedAt,
         sleepUntil: m.sleepUntil,
         lastError: m.lastError,
+        lastErrorMessage: m.lastErrorMessage,
       };
     }
     try {
@@ -383,6 +543,7 @@ class ModelManager {
 function categorizeError(err) {
   const msg = (err?.message || "").toLowerCase();
   const status = err?.status || err?.statusCode || 0;
+  if (err?.code === "AI_NOT_CONFIGURED") return ERROR_CATEGORIES.CONFIG_ERROR;
 
   // HTTP 429 — universal rate limit.
   if (status === 429 || msg.includes("429")) return ERROR_CATEGORIES.RATE_LIMITED;
@@ -398,6 +559,8 @@ function categorizeError(err) {
     "requests per",
     "tokens per",
     "credits have been exhausted",
+    "insufficient credits",
+    "insufficient_quota",
     "billing",
     "limit reached",
     "throttl",
@@ -419,19 +582,41 @@ function categorizeError(err) {
     msg.includes("unauthorized") ||
     msg.includes("forbidden") ||
     msg.includes("invalid api key") ||
-    msg.includes("authentication")
+    msg.includes("authentication") ||
+    msg.includes("invalid_api_key") ||
+    msg.includes("api key not valid") ||
+    msg.includes("no auth credentials")
   )
     return ERROR_CATEGORIES.AUTH_ERROR;
 
-  // Bad request.
-  if (status === 400 || msg.includes("invalid_request") || msg.includes("bad request"))
+  // Bad request / unknown model. Retrying these never helps, so they must not
+  // be treated as transient — they need a configuration change.
+  if (
+    status === 400 ||
+    status === 404 ||
+    msg.includes("invalid_request") ||
+    msg.includes("bad request") ||
+    msg.includes("model not found") ||
+    msg.includes("model does not exist") ||
+    msg.includes("does not exist") ||
+    msg.includes("no endpoints found") ||
+    msg.includes("not a valid model") ||
+    msg.includes("unsupported model") ||
+    msg.includes("deprecated")
+  )
     return ERROR_CATEGORIES.INVALID_REQUEST;
 
-  // Unavailable / network.
+  // Unavailable / network. Node's fetch reports these as "fetch failed" /
+  // "ECONNRESET", which used to fall through to the (permanently parked)
+  // UNKNOWN category.
   if (
     msg.includes("econnrefused") ||
+    msg.includes("econnreset") ||
     msg.includes("enotfound") ||
+    msg.includes("etimedout") ||
+    msg.includes("fetch failed") ||
     msg.includes("network") ||
+    msg.includes("socket hang up") ||
     msg.includes("unavailable")
   )
     return ERROR_CATEGORIES.UNAVAILABLE;

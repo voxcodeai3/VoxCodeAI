@@ -1,4 +1,9 @@
 const Conversation = require("../models/Conversation");
+const mongoose = require("mongoose");
+
+function hasValidId(id) {
+  return id && mongoose.Types.ObjectId.isValid(id);
+}
 
 /**
  * POST /api/conversations
@@ -55,6 +60,7 @@ async function listConversations(req, res) {
  */
 async function getConversation(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid conversation id." });
     const conversation = await Conversation.findOne({
       _id: req.params.id,
       userId: req.user.id,
@@ -86,6 +92,7 @@ async function getConversation(req, res) {
  */
 async function updateConversation(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid conversation id." });
     const { title } = req.body || {};
     if (!title || typeof title !== "string" || !title.trim()) {
       return res.status(400).json({ message: "Title is required." });
@@ -117,6 +124,7 @@ async function updateConversation(req, res) {
  */
 async function deleteConversation(req, res) {
   try {
+    if (!hasValidId(req.params.id)) return res.status(400).json({ message: "Invalid conversation id." });
     const conversation = await Conversation.findOneAndDelete({
       _id: req.params.id,
       userId: req.user.id,

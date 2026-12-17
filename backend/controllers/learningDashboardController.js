@@ -2,6 +2,7 @@ const LearningProgress = require("../models/LearningProgress");
 const UserSkill = require("../models/UserSkill");
 const LearnerProfile = require("../models/LearnerProfile");
 const LearningPath = require("../models/LearningPath");
+const mongoose = require("mongoose");
 
 exports.getDashboard = async (req, res) => {
   try {
@@ -56,10 +57,21 @@ exports.saveOnboarding = async (req, res) => {
     const { learningGoal, experienceLevel, preferredLanguages, weeklyGoal, activePathId } = req.body;
 
     const profile = await LearnerProfile.findOrCreate(userId);
+    if (activePathId !== undefined && activePathId !== null && activePathId !== "") {
+      if (!mongoose.Types.ObjectId.isValid(activePathId)) {
+        return res.status(400).json({ message: "Invalid activePathId" });
+      }
+      const path = await LearningPath.findOne({
+        _id: activePathId,
+        status: "published",
+        active: { $ne: false },
+      }).lean();
+      if (!path) return res.status(404).json({ message: "Learning path not found" });
+      profile.activePath = activePathId;
+    }
     if (learningGoal) profile.learningGoals = [learningGoal];
     if (experienceLevel) profile.experienceLevel = experienceLevel;
     if (preferredLanguages) profile.preferredLanguages = preferredLanguages;
-    if (activePathId) profile.activePath = activePathId;
     await profile.save();
 
     res.json({ success: true, profile });
@@ -138,6 +150,18 @@ exports.setActivePath = async (req, res) => {
   try {
     const userId = req.user.id;
     const { pathId } = req.body;
+
+    if (pathId !== undefined && pathId !== null && pathId !== "") {
+      if (!mongoose.Types.ObjectId.isValid(pathId)) {
+        return res.status(400).json({ message: "Invalid pathId" });
+      }
+      const path = await LearningPath.findOne({
+        _id: pathId,
+        status: "published",
+        active: { $ne: false },
+      }).lean();
+      if (!path) return res.status(404).json({ message: "Learning path not found" });
+    }
 
     const profile = await LearnerProfile.findOrCreate(userId);
     profile.activePath = pathId || null;

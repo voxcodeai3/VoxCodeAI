@@ -12,6 +12,7 @@ const Stage = require("../models/Stage");
 const { Lesson } = require("../models/Course");
 const ttsService = require("../services/ttsService");
 const emailService = require("../services/emailService");
+const { modelManager } = require("../services/modelManager");
 
 // All admin routes require auth + admin
 router.use(authMiddleware, requireAdmin);
@@ -85,9 +86,10 @@ router.get("/users", requirePermission("viewUsers"), async (req, res) => {
     // Build user query
     const userQuery = {};
     if (search) {
+      const escapedSearch = search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       userQuery.$or = [
-        { name: { $regex: search, $options: "i" } },
-        { email: { $regex: search, $options: "i" } },
+        { name: { $regex: escapedSearch, $options: "i" } },
+        { email: { $regex: escapedSearch, $options: "i" } },
       ];
     }
     if (roleFilter && ["student", "admin", "super_admin"].includes(roleFilter)) {
@@ -550,6 +552,68 @@ router.patch("/settings", requirePermission("manageSettings"), async (req, res) 
   }
 });
 
+// ─── AI model diagnostics ──────────────────────────────────────────
+// GET  /api/admin/ai/models        — live pool status with the real errors
+// POST /api/admin/ai/models/test   — probe every model right now
+// POST /api/admin/ai/models/reset  — clear failures/backoff for all models
+
+router.get("/ai/models", requirePermission("manageSettings"), (req, res) => {
+  try {
+    modelManager.init();
+    return res.json({
+      models: modelManager.getStatus({ includeDetails: true }),
+    });
+  } catch (err) {
+    console.error("Admin AI model status error:", err);
+    return res.status(500).json({ message: "Failed to load AI model status." });
+  }
+});
+
+router.post(
+  "/ai/models/test",
+  requirePermission("manageSettings"),
+  async (req, res) => {
+    try {
+      modelManager.init();
+      if (modelManager.size === 0) {
+        return res.json({
+          models: [],
+          results: [],
+          message: "No AI models are configured on the server.",
+        });
+      }
+      const results = await modelManager.probeAll();
+      const ok = results.filter((r) => r.ok).length;
+      return res.json({
+        models: modelManager.getStatus({ includeDetails: true }),
+        results,
+        message: `Tested ${results.length} model(s): ${ok} responding.`,
+      });
+    } catch (err) {
+      console.error("Admin AI model test error:", err);
+      return res.status(500).json({ message: "Failed to test AI models." });
+    }
+  },
+);
+
+router.post(
+  "/ai/models/reset",
+  requirePermission("manageSettings"),
+  (req, res) => {
+    try {
+      modelManager.init();
+      const count = modelManager.reset();
+      return res.json({
+        models: modelManager.getStatus({ includeDetails: true }),
+        message: `Cleared status for ${count} model(s).`,
+      });
+    } catch (err) {
+      console.error("Admin AI model reset error:", err);
+      return res.status(500).json({ message: "Failed to reset AI model status." });
+    }
+  },
+);
+
 // ─── DELETE /api/admin/users/:id ───────────────────────────────────
 router.delete("/users/:id", requirePermission("deleteUsers"), async (req, res) => {
   try {
@@ -576,7 +640,7 @@ router.delete("/users/:id", requirePermission("deleteUsers"), async (req, res) =
     // Remove associated learning data
     await Promise.all([
       LearningMemory.deleteOne({ user: id }),
-      require("../models/Conversation").deleteMany({ user: id }),
+      require("../models/Conversation").deleteMany({ userId: id }),
       require("../models/LearningProgress").deleteMany({ user: id }),
       require("../models/LearningSession").deleteMany({ user: id }),
       require("../models/InterviewSession").deleteMany({ user: id }),

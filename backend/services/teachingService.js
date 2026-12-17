@@ -170,6 +170,11 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
     e.status = 404;
     throw e;
   }
+  if ((path.status && path.status !== "published") || path.active === false) {
+    const e = new Error("LearningPath is not available");
+    e.status = 404;
+    throw e;
+  }
   let topic = null;
   let stage = null;
   if (topicId) {
@@ -180,8 +185,19 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
       throw e;
     }
     stage = await Stage.findById(topic.stage).lean();
-    if (!stage || stage.learningPath.toString() !== learningPathId.toString()) {
+    if (!stage || !stage.learningPath || stage.learningPath.toString() !== learningPathId.toString()) {
       const e = new Error("Topic does not belong to this learning path");
+      e.status = 400;
+      throw e;
+    }
+    if ((topic.status && topic.status !== "published") || (stage.status && stage.status !== "published")) {
+      const e = new Error("Topic is not available in published roadmap");
+      e.status = 400;
+      throw e;
+    }
+    const roadmap = await buildLearningRoadmap(learningPathId);
+    if (!roadmap.flatTopics.some((t) => t.id.toString() === topic._id.toString())) {
+      const e = new Error("Topic is not available in published roadmap");
       e.status = 400;
       throw e;
     }

@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const LearningPath = require("../models/LearningPath");
 const Stage = require("../models/Stage");
 const Topic = require("../models/Topic");
@@ -15,6 +16,11 @@ async function buildLearningRoadmap(pathId) {
     err.status = 400;
     throw err;
   }
+  if (!mongoose.Types.ObjectId.isValid(pathId)) {
+    const err = new Error("Invalid pathId");
+    err.status = 400;
+    throw err;
+  }
 
   const path = await LearningPath.findById(pathId)
     .populate("technologies", "name slug type")
@@ -26,8 +32,8 @@ async function buildLearningRoadmap(pathId) {
     err.status = 404;
     throw err;
   }
-  if (path.status && path.status !== "published" && path.active === false) {
-    const err = new Error("LearningPath is not active");
+  if ((path.status && path.status !== "published") || path.active === false) {
+    const err = new Error("LearningPath is not available");
     err.status = 404;
     throw err;
   }
