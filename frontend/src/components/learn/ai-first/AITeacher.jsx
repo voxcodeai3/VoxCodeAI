@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { Send, Loader2, Volume2, VolumeX, Mic, MicOff, AlertCircle } from 'lucide-react';
 import api from '../../../services/api';
 import { useVoice } from '../../../context/VoiceContext';
+import Markdown from '../../Markdown';
 
 export default function AITeacher({ sessionId, session, onStateChange, onMessage }) {
   const [messages, setMessages] = useState([]);
@@ -179,7 +180,11 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
                   ? 'bg-rose-500/10 text-rose-300 border border-rose-400/20'
                   : 'bg-white/[0.04] text-white/80 border border-white/[0.06]'
             }`}>
-              <div className="whitespace-pre-wrap">{msg.content}</div>
+              {msg.role === 'assistant' && !msg.isError ? (
+                <Markdown content={msg.content} />
+              ) : (
+                <div className="whitespace-pre-wrap text-sm">{msg.content}</div>
+              )}
               {msg.evaluation && (
                 <div className={`mt-2 text-xs px-2 py-1 rounded ${
                   msg.evaluation.result === 'correct'

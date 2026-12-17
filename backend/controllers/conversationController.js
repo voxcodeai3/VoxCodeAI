@@ -32,11 +32,15 @@ async function createConversation(req, res) {
 
 /**
  * GET /api/conversations
- * List all conversations for the authenticated user (newest first).
+ * List all GENERAL chat conversations for the authenticated user (newest
+ * first). Teaching-session conversations are excluded — they have their own
+ * dedicated history inside /learn, one per learning path.
  */
 async function listConversations(req, res) {
   try {
-    const conversations = await Conversation.findByUser(req.user.id);
+    const conversations = await Conversation.findByUser(req.user.id, {
+      kind: { $ne: "teaching" },
+    });
     return res.json(
       conversations.map((c) => ({
         id: c._id,

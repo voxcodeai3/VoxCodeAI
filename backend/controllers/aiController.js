@@ -84,6 +84,7 @@ async function chat(req, res) {
       if (!conversation) {
         conversation = await Conversation.create({
           userId,
+          kind: "chat",
           language,
           level,
           teachingMode,
@@ -429,11 +430,16 @@ async function getConversation(req, res) {
 }
 
 /**
- * DELETE /api/ai/conversation — start a fresh conversation.
+ * DELETE /api/ai/conversation — start a fresh general chat.
+ * Teaching conversations are dedicated per-learning-path history and must
+ * NOT be deleted by this "clear chat" action.
  */
 async function clearConversation(req, res) {
   try {
-    await Conversation.deleteMany({ userId: req.user.id });
+    await Conversation.deleteMany({
+      userId: req.user.id,
+      kind: { $ne: "teaching" },
+    });
     return res.json({ message: "Conversation cleared." });
   } catch (error) {
     console.error("clearConversation error:", error.message);

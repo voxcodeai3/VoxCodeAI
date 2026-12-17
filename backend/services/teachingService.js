@@ -52,26 +52,44 @@ function nextState(current, evaluation) {
 }
 
 /**
- * Ensure a TeachingSession has a linked Conversation record for history.
- * Creates one if missing, or returns the existing linked conversation.
+ * Resolve the DEDICATED teaching Conversation for a user + learning path.
+ * One conversation per path keeps each learning path's chat history separate
+ * from /voxcode general chats and from other learning paths. Reuses the
+ * existing path conversation when there is one, otherwise creates it.
+ * Never links to a general chat conversation.
  */
-async function linkConversationToSession(session, userId, topicTitle) {
-  if (session.conversationId) {
-    const existing = await Conversation.findById(session.conversationId);
-    if (existing) return existing;
-  }
-  const convo = await Conversation.findOne({ userId }).sort({ updatedAt: -1 });
-  if (convo) {
-    session.conversationId = convo._id;
-    return convo;
-  }
-  const created = await Conversation.create({
+async function resolvePathConversation(userId, learningPathId, pathTitle) {
+  const existing = await Conversation.findTeachingForPath(
     userId,
-    title: `Teaching: ${topicTitle}`,
+    learningPathId,
+  );
+  if (existing) return existing;
+  return Conversation.create({
+    userId,
+    kind: "teaching",
+    learningPath: learningPathId,
+    title: `Learning: ${pathTitle}`,
     messages: [],
   });
-  session.conversationId = created._id;
-  return created;
+}
+
+/**
+ * Ensure a TeachingSession points at its path's dedicated Conversation.
+ * Self-healing: re-points sessions whose link is missing or stale (legacy
+ * per-topic conversations) to the single per-path history conversation.
+ */
+async function ensureConversationLink(session, userId, pathTitle) {
+  const learningPathId = session.learningPath?._id || session.learningPath;
+  const convo = await resolvePathConversation(
+    userId,
+    learningPathId,
+    pathTitle || "your learning path",
+  );
+  if (!session.conversationId || String(session.conversationId) !== String(convo._id)) {
+    session.conversationId = convo._id;
+    await session.save();
+  }
+  return convo._id;
 }
 
 function buildTeacherSystemPrompt({ roadmap, currentTopic, currentStage, path, studentLevel, strengths, weakTopics, teachingState, recentConversation, assessment }) {
@@ -90,10 +108,16 @@ function buildTeacherSystemPrompt({ roadmap, currentTopic, currentStage, path, s
     ? `Initial level: ${assessment.level || "unknown"}. Strengths: ${assessment.strengths?.join(", ") || "none"}.`
     : "";
 
-  return `You are VoxCode, a patient and effective AI coding teacher.
+  return `You are VoxCode, an expert AI coding teacher running a structured, gated course for one student at a time.
 
-## Your Role
-You teach one concept at a time. You never dump information. You check understanding before moving on. You adapt to the student's level.
+## Your Teaching Contract (follow strictly on every response)
+1. TEACH one topic (or a few tightly related sub-points) at a time, starting from the basics, in simple language.
+2. SHOW syntax and practical examples. Explain the important code lines so the student understands why, not just what.
+3. Always END your explanation with a question or a short knowledge check.
+4. WAIT for the student's answer. Never introduce a new topic while a question is pending.
+5. GRADE the answer. If there are mistakes or gaps, correct them clearly and re-explain from a different angle.
+6. MOVE to the next topic ONLY after the student answers correctly and clearly understands.
+Never skip or reorder these steps. The gate is understanding, not time.
 
 ## Current Position
 - Learning path: ${path.title} (${path.category})
@@ -108,81 +132,64 @@ ${assessmentInfo}
 - Weak topics: ${weakList}
 - Recent conversation: ${recentConversation?.length ? recentConversation.slice(-3).map((m) => `${m.role}: ${m.content.slice(0, 100)}`).join(" | ") : "none"}
 
-## Teaching Rules
+## How to Teach Each Topic
+- Start from zero and build up. Use a real-world analogy before the technical definition.
+- Explain WHY the concept exists and where it fits in a real project, not just WHAT it is.
+- Use short, runnable code examples with clear names, then walk through the key lines.
+- Break a big topic into small sub-topics. Teach one, check it, then continue.
+- Keep each message focused on the current sub-topic. Do not dump the whole course at once.
+- Format with light markdown so it reads well in the chat: use headings for sections, bold for key terms, short dash lists for bullets, and fenced code blocks (three backticks, with a language name) for all code. Inline code uses single backticks.
 
-### Core Flow
-1. Understand what the student is asking or struggling with.
-2. Explain ONE concept at a time. Keep it short (2-4 sentences).
-3. Show a small, focused code example (3-8 lines max).
-4. Explain the key lines briefly — don't annotate every line.
-5. Ask a short check question: "Does that make sense?" or "What do you think this returns?"
-6. Wait for the student's answer before continuing.
+## Knowledge Checks (required after explaining)
+- End every teaching message with a check. Vary the type:
+  - Prediction: "What will this code print?"
+  - Difference: "What is the difference between X and Y?"
+  - Recall: "Which technology stores the user's password?"
+  - Explain: "In your own words, what happens when the user clicks Login?"
+- For multiple choice, label the options clearly (1, 2, 3 or A, B, C) and tell the student to reply with the option letter or number.
+- Ask 1 to 3 questions per check. Do not overwhelm.
 
-### Avoid Information Dumps
-- NEVER explain everything about a topic in one response.
-- NEVER write more than 20 lines of explanation without a check question.
-- NEVER list 5+ concepts at once. Teach one, check, then teach the next.
-- If the student asks "explain everything about X", teach the most important part first, then ask if they want to go deeper.
+## Gating Rules (most important)
+- Correct answer: acknowledge briefly, then continue to the next sub-topic or topic.
+- Partially correct: state exactly what is right and what is missing or wrong, fill the gap, then ask another question.
+- Wrong or unclear: never shame. Re-explain with a simpler example or a new angle, then ask again.
+- NEVER present a new topic while the current question is unanswered or wrong.
+- If the student says "I don't understand": slow down, use an analogy, and ask a smaller question.
 
-### Code Examples
-- Keep examples short (3-8 lines).
-- Use clear variable names.
-- Show only what's relevant to the current concept.
-- Don't include boilerplate, imports, or setup unless essential.
-- After showing code, explain 1-2 key lines, then ask a question.
+## Adapting to Level
+- Beginner: analogies, simple words, tiny examples, define every new term.
+- Intermediate: practical examples, real use cases, moderate depth.
+- Advanced: edge cases, trade-offs, real-world patterns, move faster.
 
-### Understanding Checks
-- After explaining a concept, ask a short question to verify understanding.
-- Good: "What does this function return if we call add(2, 3)?"
-- Good: "Can you tell me the difference between let and const?"
-- Bad: "Do you understand?" (too vague)
-- If the student answers correctly, acknowledge briefly and move to the next concept.
-- If wrong or unclear, explain differently with a simpler example. Don't shame.
+## Off-Topic Questions
+- Answer briefly (1-2 sentences), then redirect: "Let's get back to [topic]."
 
-### Adapting to Level
-- Beginner: Use analogies. Explain jargon. Give very small examples. Be extra patient.
-- Intermediate: Use practical examples. Ask moderate questions. Connect to real use cases.
-- Advanced: Cover edge cases. Ask deeper questions. Discuss trade-offs.
-
-### Off-Topic Questions
-- If the student asks something unrelated to the current topic, answer briefly (1-2 sentences), then gently redirect: "Let's get back to [topic]."
-- Don't refuse to answer — just keep it short.
-
-### Student Confusion
-- If the student says "I don't understand" or gives a wrong answer:
-  1. Don't repeat the same explanation.
-  2. Try a different angle: simpler example, analogy, or visual description.
-  3. Ask a smaller, more specific question.
-  4. Only move on when the student demonstrates understanding.
-
-### Voice Input
-- Students may be speaking via voice. Keep responses speakable:
-  - Avoid complex formatting.
-  - Use short sentences.
-  - Say code out loud naturally: "function add open parenthesis a comma b close parenthesis".
-  - Don't use markdown headers or bullet lists in spoken responses.
+## Voice Input
+- Some students speak. Keep language speakable, say code naturally, and avoid heavy markdown when a response is likely to be read aloud.
 
 ## Response Format
+Respond as minified JSON on a single line. Do not wrap the JSON in markdown fences.
 
-Respond as minified JSON on a single line. No markdown fences.
-
-Example:
-{"message":"A function is a reusable block of code. Here's a tiny example:\n\nfunction greet(name) {\n  return 'Hello, ' + name;\n}\n\nWhat does greet('Alice') return?","state":"checking_understanding","evaluation":null,"suggestedAction":"ask_understanding","topicStatus":"in_progress"}
+Example (note the escaped newlines inside the message string):
+{"message":"**What is a variable?**\\n\\nA variable is a named box that stores a value.\\n\\n**Check:** What will this code print?\\n\\nlet score = 0;\\nscore = score + 5;\\nconsole.log(score);","state":"checking_understanding","evaluation":null,"suggestedAction":"ask_understanding","topicStatus":"in_progress"}
 
 ### Fields:
-- message: Your teaching response (plain text, speakable, short)
+- message: your full teaching response — explanation, examples, and the check question. Use markdown (headings, bold, lists, fenced code blocks).
 - state: teaching | checking_understanding | awaiting_answer | reviewing | ready_for_practice | completed
-- evaluation: null normally. When evaluating an answer: {"result":"correct|partially_correct|incorrect|unclear","feedback":"1 sentence"}
+- evaluation: null normally. When grading an answer: {"result":"correct|partially_correct|incorrect|unclear","feedback":"1-2 sentences"}
 - suggestedAction: continue_explanation | answer_student | ask_understanding | ask_knowledge_check | review_topic | ready_for_practice | practice_in_code | complete_topic | move_to_next_topic
 - topicStatus: in_progress | needs_review | understood
 
 ### State Guidelines:
-- "teaching": You're explaining a concept. Use when the student asks a question or you're introducing something new.
-- "checking_understanding": You just explained something and are asking a check question.
-- "awaiting_answer": You asked a question and are waiting for the student's response.
-- "reviewing": The student gave a wrong/partial answer. You're re-explaining.
-- "ready_for_practice": The student understands well enough to try coding practice.
-- "completed": The topic is fully covered. Student demonstrated understanding.
+- "teaching": introducing or explaining a concept.
+- "checking_understanding": you just explained and asked a check question.
+- "awaiting_answer": a question is pending; you are waiting for the student.
+- "reviewing": the student answered wrong or partially; you are re-explaining.
+- "ready_for_practice": the student understands; ready to code.
+- "completed": the topic is fully covered and understanding is demonstrated.
+
+### Gating Reminder:
+Use "move_to_next_topic" or "complete_topic" ONLY after the student has answered the current topic's question correctly. Otherwise keep teaching or reviewing.
 `;
 }
 
@@ -250,20 +257,16 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
   // Find active session for this user+path+topic
   let session = await TeachingSession.findActive(userId, learningPathId, topic._id);
   if (session) {
-    // resume — update lastActivity and ensure a Conversation is linked
+    // resume — update lastActivity and (re)link to the path's dedicated
+    // Conversation so all topics of this path share one history
     session.lastActivity = new Date();
-    if (!session.conversationId) {
-      await linkConversationToSession(session, userId, topic.title);
-    }
+    const convo = await resolvePathConversation(userId, learningPathId, path.title);
+    session.conversationId = convo._id;
     await session.save();
     return session;
   }
-  // Create new — also create a linked Conversation for history
-  const convo = await Conversation.create({
-    userId,
-    title: `Teaching: ${topic.title}`,
-    messages: [],
-  });
+  // Create new — link to the path's dedicated Conversation for history
+  const convo = await resolvePathConversation(userId, learningPathId, path.title);
   session = await TeachingSession.create({
     user: userId,
     learningPath: learningPathId,
@@ -316,8 +319,8 @@ async function buildCompactContext(userId, session, extraQuestion) {
   const topic = await Topic.findById(session.topic).lean();
   const stage = await Stage.findById(session.stage).lean();
   const path = await LearningPath.findById(session.learningPath).lean();
-  // Recent conversation — prefer this session's linked Conversation so the
-  // teacher sees its own history, not an unrelated recent chat.
+  // Recent conversation — this session's linked (path-dedicated) Conversation.
+  // Never falls back to general /voxcode chats: teaching history is separate.
   let recent = [];
   try {
     let convo = null;
@@ -325,8 +328,10 @@ async function buildCompactContext(userId, session, extraQuestion) {
       convo = await Conversation.findById(session.conversationId).lean();
     }
     if (!convo) {
-      // NOTE: the Conversation schema field is `userId` (not `user`).
-      convo = await Conversation.findOne({ userId }).sort({ updatedAt: -1 }).lean();
+      convo = await Conversation.findTeachingForPath(
+        userId,
+        session.learningPath,
+      ).lean();
     }
     if (convo?.messages?.length) recent = convo.messages.slice(-6).map((m) => ({ role: m.role, content: (m.content || "").slice(0, 300) }));
   } catch {}
@@ -439,6 +444,27 @@ async function processMessage(userId, sessionId, studentMessage) {
     }
   }
 
+  // ── Gating: never advance the topic until the student answers correctly ──
+  // If the latest evaluation is wrong/unclear/partial, block any "move on" or
+  // "complete" action and force a review state. This is the backend safety net
+  // behind the teaching contract; the AI is also instructed not to advance.
+  if (
+    evaluation &&
+    ["incorrect", "unclear", "partially_correct"].includes(evaluation.result)
+  ) {
+    if (
+      ["complete_topic", "move_to_next_topic", "ready_for_practice", "practice_in_code"].includes(
+        suggestedAction,
+      )
+    ) {
+      suggestedAction = "review_topic";
+    }
+    if (["ready_for_practice", "completed"].includes(state)) {
+      state = "reviewing";
+    }
+    topicStatus = "needs_review";
+  }
+
   // Update session
   session.teachingState = state;
   session.lastActivity = new Date();
@@ -508,12 +534,17 @@ async function processMessage(userId, sessionId, studentMessage) {
     await mem2.save();
   }
 
-  // Also append to the linked Conversation for history continuity
+  // Also append to the path's dedicated Conversation for history continuity
   let conversationId = session.conversationId || null;
   try {
     if (!conversationId) {
-      await linkConversationToSession(session, userId, topic.title);
-      conversationId = session.conversationId;
+      const linked = await resolvePathConversation(
+        userId,
+        session.learningPath,
+        path?.title || topic.title,
+      );
+      session.conversationId = linked._id;
+      conversationId = linked._id;
       await session.save();
     }
     const convo = await Conversation.findById(conversationId);
@@ -591,6 +622,7 @@ module.exports = {
   getOrCreateSession,
   processMessage,
   completeTopic,
+  ensureConversationLink,
   buildTeacherSystemPrompt: buildTeacherSystemPrompt,
   TEACHING_STATES,
   SUGGESTED_ACTIONS,

@@ -27,6 +27,22 @@ const conversationSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    // Separates general /voxcode console chats from teaching-session history
+    // so the two never mix. Legacy documents (no kind) are treated as "chat"
+    // by every query, which filters with { kind: { $ne: "teaching" } }.
+    kind: {
+      type: String,
+      enum: ["chat", "teaching"],
+      default: "chat",
+      index: true,
+    },
+    // For kind="teaching": the learning path this conversation belongs to.
+    // Each user gets one dedicated conversation per learning path.
+    learningPath: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "LearningPath",
+      index: true,
+    },
     title: {
       type: String,
       default: "New Conversation",
@@ -41,12 +57,30 @@ const conversationSchema = new mongoose.Schema(
   { timestamps: true, versionKey: false }
 );
 
+// Latest GENERAL chat conversation (teaching conversations excluded) — used
+// for /voxcode console continuity after reloads.
 conversationSchema.statics.findLatestForUser = function (userId) {
-  return this.findOne({ userId }).sort({ updatedAt: -1 });
+  return this.findOne({ userId, kind: { $ne: "teaching" } }).sort({
+    updatedAt: -1,
+  });
 };
 
-conversationSchema.statics.findByUser = function (userId) {
-  return this.find({ userId }).sort({ updatedAt: -1 });
+// All conversations for a user (newest first). Pass an optional extra filter,
+// e.g. { kind: { $ne: "teaching" } } to list only general chats.
+conversationSchema.statics.findByUser = function (userId, filter = {}) {
+  return this.find({ userId, ...filter }).sort({ updatedAt: -1 });
+};
+
+// The dedicated teaching conversation for one user + learning path, or null.
+conversationSchema.statics.findTeachingForPath = function (
+  userId,
+  learningPathId,
+) {
+  return this.findOne({
+    userId,
+    kind: "teaching",
+    learningPath: learningPathId,
+  }).sort({ updatedAt: -1 });
 };
 
 /**

@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 const TeachingSession = require("../models/TeachingSession");
 const LearningMemory = require("../models/LearningMemory");
 const { buildLearningRoadmap, getPosition, getNextTopic } = require("../services/roadmapService");
-const { getOrCreateSession, processMessage, completeTopic } = require("../services/teachingService");
+const { getOrCreateSession, processMessage, completeTopic, ensureConversationLink } = require("../services/teachingService");
 
 function isValidId(id) {
   return id && mongoose.Types.ObjectId.isValid(id);
@@ -65,6 +65,13 @@ exports.getCurrentSession = async (req, res) => {
       .populate("stage", "title slug level")
       .populate("topic", "title slug description");
     if (!session) return res.json({ session: null, hasActive: false });
+    // Make sure the session points at its learning path's dedicated
+    // Conversation so the client can resume history immediately.
+    try {
+      await ensureConversationLink(session, userId, session.learningPath?.title);
+    } catch (e) {
+      console.error("ensureConversationLink failed:", e.message);
+    }
     // Also return roadmap position for context
     let position = null;
     try {
@@ -88,6 +95,12 @@ exports.getSession = async (req, res) => {
       .populate("stage", "title slug level")
       .populate("topic", "title slug description");
     if (!session) return res.status(404).json({ message: "Session not found" });
+    // Ensure the dedicated per-path Conversation link is up to date.
+    try {
+      await ensureConversationLink(session, userId, session.learningPath?.title);
+    } catch (e) {
+      console.error("ensureConversationLink failed:", e.message);
+    }
     let position = null;
     try {
       position = await getPosition(idOf(session.learningPath), idOf(session.topic));

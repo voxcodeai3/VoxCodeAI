@@ -159,7 +159,14 @@ async function buildLearningContext(userId, { lessonId, projectId, question }) {
   let conversationSummary = memory?.conversationSummary || "";
   try {
     // NOTE: the Conversation schema field is `userId` (not `user`).
-    const convo = await Conversation.findOne({ userId }).sort({ updatedAt: -1 }).lean();
+    // Teaching conversations are excluded — general chat context must not
+    // mix in /learn session history.
+    const convo = await Conversation.findOne({
+      userId,
+      kind: { $ne: "teaching" },
+    })
+      .sort({ updatedAt: -1 })
+      .lean();
     if (convo?.messages?.length) {
       // keep last 5 exchanges (10 messages) max
       recentConversation = convo.messages.slice(-10).map(m => ({
