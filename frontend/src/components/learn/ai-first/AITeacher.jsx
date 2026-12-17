@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Send, Loader2, Volume2, VolumeX, Mic, MicOff, AlertCircle } from 'lucide-react';
+import { Send, Loader2, Volume2, VolumeX, Mic, MicOff, AlertCircle, ArrowRight } from 'lucide-react';
 import api from '../../../services/api';
 import { useVoice } from '../../../context/VoiceContext';
 import Markdown from '../../Markdown';
@@ -18,12 +18,45 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
   // (including the speaking→idle transition when speech ENDS) re-triggers
   // the effect and the same message repeats forever.
   const spokenRef = useRef(new Set());
+  // Guards the one-time auto-start of teaching for a freshly created session.
+  const autoStartedRef = useRef(null);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, []);
 
   useEffect(scrollToBottom, [messages, scrollToBottom]);
+
+  // "Next" handler: asks the AI to teach the current topic + 3 check
+  // questions. Also used to auto-start the first topic on a fresh session.
+  const handleNext = useCallback(async () => {
+    if (!sessionId || sendingRef.current) return;
+    setSending(true);
+    try {
+      const { data } = await api.post(`/learning/teaching/session/${sessionId}/next`);
+      setMessages(prev => [...prev, {
+        id: `ai-${Date.now()}`,
+        role: 'assistant',
+        content: data.message || '',
+        timestamp: new Date(),
+      }]);
+      onStateChange?.(data.state, data.session);
+    } catch (err) {
+      const errMsg = err?.response?.data?.message || 'Could not start the lesson. Please try again.';
+      setMessages(prev => [...prev, {
+        id: `err-${Date.now()}`,
+        role: 'assistant',
+        content: errMsg,
+        isError: true,
+      }]);
+    } finally {
+      setSending(false);
+    }
+  }, [sessionId, onStateChange]);
+
+  // Stable ref so the history effect can trigger auto-start without re-running.
+  const handleNextRef = useRef(handleNext);
+  handleNextRef.current = handleNext;
 
   // Load conversation history when the teaching session's linked Conversation
   // becomes available, and show a welcome message only when there is no prior
@@ -61,22 +94,11 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
         }
       }
 
-      // No history available — show the welcome message (unless we already
-      // have messages, e.g. the session just started and history is empty).
-      if (!cancelled) {
-        const topic = session.topic?.title || 'this topic';
-        const path = session.learningPath?.title || '';
-        setMessages((prev) =>
-          prev.length > 0
-            ? prev
-            : [
-                {
-                  id: 'welcome',
-                  role: 'assistant',
-                  content: `Welcome! We're working on ${topic}${path ? ` in ${path}` : ''}. I'm here to teach you step by step. Ask me anything or let's get started.`,
-                },
-              ],
-        );
+      // No history — this is a fresh session. Auto-start teaching the first
+      // topic so the AI begins without the user having to send anything.
+      if (!cancelled && autoStartedRef.current !== sessionId) {
+        autoStartedRef.current = sessionId;
+        handleNextRef.current();
       }
     }
     init();
@@ -119,8 +141,7 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
         id: `ai-${Date.now()}`,
         role: 'assistant',
         content: data.message || '',
-        evaluation: data.evaluation || null,
-        suggestedAction: data.suggestedAction || null,
+        timestamp: new Date(),
       };
       setMessages(prev => [...prev, aiMsg]);
       onStateChange?.(data.state, data.session);
@@ -273,10 +294,20 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
             value={input}
             onChange={e => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={voice.isListening ? 'Listening...' : 'Ask your teacher...'}
+            placeholder={voice.isListening ? 'Listening...' : 'Answer or ask about this topic...'}
             className="flex-1 min-w-0 bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white placeholder-white/30 focus:outline-none focus:border-white/15 transition-colors"
             disabled={sending || voice.isListening}
           />
+
+          <button
+            onClick={handleNext}
+            disabled={sending || voice.isListening}
+            className="px-3 rounded-lg bg-cyan-500/15 border border-cyan-400/20 text-cyan-300 hover:bg-cyan-500/25 hover:text-cyan-200 disabled:opacity-30 disabled:cursor-not-allowed transition-colors min-h-[36px] flex items-center gap-1.5 text-sm font-medium shrink-0"
+            title="Teach the next topic"
+          >
+            Next
+            <ArrowRight className="w-4 h-4" />
+          </button>
 
           <button
             onClick={() => sendMessage(input)}

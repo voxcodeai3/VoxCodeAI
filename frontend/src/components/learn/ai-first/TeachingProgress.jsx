@@ -2,10 +2,10 @@ const STEPS = [
   { key: 'teaching', label: 'Teaching' },
   { key: 'checking_understanding', label: 'Understanding' },
   { key: 'mini_quiz', label: 'Quiz' },
-  { key: 'ready_for_practice', label: 'Practice' },
   { key: 'completed', label: 'Done' },
 ];
 
+// Practice and Quiz are the same phase, so ready_for_practice maps to Quiz.
 const STATE_TO_STEP = {
   teaching: 0,
   checking_understanding: 1,
@@ -13,8 +13,8 @@ const STATE_TO_STEP = {
   reviewing: 1,
   mini_quiz: 2,
   quiz_review: 2,
-  ready_for_practice: 3,
-  completed: 4,
+  ready_for_practice: 2,
+  completed: 3,
 };
 
 export default function TeachingProgress({ teachingState }) {

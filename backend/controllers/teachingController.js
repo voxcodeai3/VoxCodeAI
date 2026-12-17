@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 const TeachingSession = require("../models/TeachingSession");
 const LearningMemory = require("../models/LearningMemory");
 const { buildLearningRoadmap, getPosition, getNextTopic } = require("../services/roadmapService");
-const { getOrCreateSession, processMessage, completeTopic, ensureConversationLink } = require("../services/teachingService");
+const { getOrCreateSession, processMessage, completeTopic, ensureConversationLink, teachNextTopic, handleMessage, ensureSessionPlanLoaded } = require("../services/teachingService");
 
 function isValidId(id) {
   return id && mongoose.Types.ObjectId.isValid(id);
@@ -72,6 +72,12 @@ exports.getCurrentSession = async (req, res) => {
     } catch (e) {
       console.error("ensureConversationLink failed:", e.message);
     }
+    // Ensure the session carries its curriculum plan (syllabus + progress).
+    try {
+      await ensureSessionPlanLoaded(session);
+    } catch (e) {
+      console.error("ensureSessionPlanLoaded failed:", e.message);
+    }
     // Also return roadmap position for context
     let position = null;
     try {
@@ -101,6 +107,12 @@ exports.getSession = async (req, res) => {
     } catch (e) {
       console.error("ensureConversationLink failed:", e.message);
     }
+    // Ensure the session carries its curriculum plan (syllabus + progress).
+    try {
+      await ensureSessionPlanLoaded(session);
+    } catch (e) {
+      console.error("ensureSessionPlanLoaded failed:", e.message);
+    }
     let position = null;
     try {
       position = await getPosition(idOf(session.learningPath), idOf(session.topic));
@@ -113,6 +125,8 @@ exports.getSession = async (req, res) => {
 };
 
 // POST /api/learning/teaching/session/:id/message
+// Dispatches: grades the student's answers when questions are pending,
+// otherwise answers it as a topic-scoped Q&A question.
 exports.postMessage = async (req, res) => {
   try {
     const userId = req.user.id;
@@ -120,7 +134,7 @@ exports.postMessage = async (req, res) => {
     const { message } = req.body || {};
     if (!isValidId(id)) return res.status(400).json({ message: "Invalid session id" });
     if (!message || typeof message !== "string" || !message.trim()) return res.status(400).json({ message: "Message required" });
-    const result = await processMessage(userId, id, message);
+    const result = await handleMessage(userId, id, message);
     res.json(result);
   } catch (err) {
     const status = err.status || 500;
@@ -129,6 +143,26 @@ exports.postMessage = async (req, res) => {
     if (err.code === "ALL_MODELS_UNAVAILABLE") return res.status(503).json({ code: "ALL_MODELS_UNAVAILABLE", message: "All AI models unavailable" });
     console.error("postMessage error:", err);
     res.status(500).json({ message: "Failed to process message" });
+  }
+};
+
+// POST /api/learning/teaching/session/:id/next
+// Teaches the current topic + 3 check questions. Driven by the "Next" button
+// (and auto-invoked for the first topic after path selection).
+exports.teachNext = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { id } = req.params;
+    if (!isValidId(id)) return res.status(400).json({ message: "Invalid session id" });
+    const result = await teachNextTopic(userId, id);
+    res.json(result);
+  } catch (err) {
+    const status = err.status || 500;
+    if (status === 404 || status === 400 || status === 403) return res.status(status).json({ message: err.message });
+    if (err.code === "AI_NOT_CONFIGURED") return res.status(503).json({ code: "AI_NOT_CONFIGURED", message: "AI not configured" });
+    if (err.code === "ALL_MODELS_UNAVAILABLE") return res.status(503).json({ code: "ALL_MODELS_UNAVAILABLE", message: "All AI models unavailable" });
+    console.error("teachNext error:", err);
+    res.status(500).json({ message: "Failed to teach next topic" });
   }
 };
 

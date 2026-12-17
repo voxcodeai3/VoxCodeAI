@@ -1,3 +1,4 @@
+const mongoose = require("mongoose");
 const LearningMemory = require("../models/LearningMemory");
 const TeachingSession = require("../models/TeachingSession");
 const LearningPath = require("../models/LearningPath");
@@ -7,6 +8,7 @@ const { Lesson } = require("../models/Course");
 const { buildLearningRoadmap, getPosition, getNextTopic } = require("./roadmapService");
 const { generateResponse } = require("./aiService");
 const Conversation = require("../models/Conversation");
+const { isPathVisible } = require("../config/pathVisibility");
 
 // ─── State machine ──────────────────────────────────────────────────
 const TEACHING_STATES = [
@@ -90,6 +92,527 @@ async function ensureConversationLink(session, userId, pathTitle) {
     await session.save();
   }
   return convo._id;
+}
+
+// ─── Teaching plan (curriculum-driven topic list + progress) ───────────────
+
+/**
+ * Build the session's teaching plan from the roadmap's flat topic list.
+ * Topics before `startIndex` are completed, the one at `startIndex` is
+ * current, the rest are pending.
+ */
+function buildPlan(session, flatTopics, startIndex = 0) {
+  const topics = flatTopics.map((t, i) => ({
+    index: i,
+    heading: t.title,
+    topicId: t.id,
+    stageId: t.stageId,
+    status: i < startIndex ? "completed" : i === startIndex ? "current" : "pending",
+  }));
+  session.plan.topics = topics;
+  session.plan.currentTopicIndex = Math.min(startIndex, Math.max(topics.length - 1, 0));
+  return session.plan;
+}
+
+/**
+ * Ensure the session has a plan. Legacy sessions (created before the plan
+ * field existed) get one built from the roadmap, anchored on their current
+ * topic when it can be resolved.
+ */
+function ensurePlan(session, flatTopics) {
+  if (session.plan?.topics?.length) return session.plan;
+  let startIndex = 0;
+  if (session.topic) {
+    const idx = flatTopics.findIndex((t) => t.id.toString() === session.topic.toString());
+    if (idx !== -1) startIndex = idx;
+  }
+  return buildPlan(session, flatTopics, startIndex);
+}
+
+/**
+ * Load the roadmap and ensure the session has a plan. Legacy sessions
+ * (created before the plan field existed) get one built + saved so clients
+ * always receive the syllabus + progress. Returns the plan.
+ */
+async function ensureSessionPlanLoaded(session) {
+  if (session.plan?.topics?.length) return session.plan;
+  const roadmap = await buildLearningRoadmap(session.learningPath);
+  const plan = ensurePlan(session, roadmap.flatTopics);
+  syncCurrentTopic(session);
+  await session.save();
+  return plan;
+}
+
+/** Keep the session's top-level topic/stage fields in sync with the plan. */
+function syncCurrentTopic(session) {
+  const topics = session.plan?.topics || [];
+  const cur = topics[session.plan.currentTopicIndex || 0];
+  if (cur) {
+    if (cur.topicId) session.topic = cur.topicId;
+    if (cur.stageId) session.stage = cur.stageId;
+  }
+}
+
+/** Normalise the AI's returned questions into the pendingQuestion shape. */
+function normalizeQuestions(rawQuestions) {
+  if (!Array.isArray(rawQuestions)) return [];
+  const allowed = ["prediction", "multiple_choice", "difference", "recall", "explain", "other"];
+  return rawQuestions
+    .slice(0, 3)
+    .map((q, i) => {
+      const type = allowed.includes(q?.type) ? q.type : "other";
+      return {
+        id: typeof q?.id === "number" ? q.id : i + 1,
+        type,
+        prompt: String(q?.prompt || q?.question || "").slice(0, 500),
+        options: Array.isArray(q?.options) ? q.options.map((o) => String(o).slice(0, 120)) : null,
+      };
+    })
+    .filter((q) => q.prompt);
+}
+
+/**
+ * Compact state object sent to the AI each step — keeps token usage low by
+ * never resending the full conversation, only headings + the last two
+ * exchanges.
+ */
+function getCompactState(session, conversation) {
+  const topics = session.plan?.topics || [];
+  const idx = session.plan?.currentTopicIndex || 0;
+  const current = topics[idx];
+  const previous = topics[idx - 1];
+  const messages = conversation?.messages || [];
+  // Last two exchanges = up to 4 messages (2 user + 2 AI).
+  const lastTwoExchanges = messages.slice(-4).map((m) => ({
+    role: m.role,
+    content: (m.content || "").slice(0, 500),
+  }));
+  return {
+    currentTopicIndex: idx,
+    currentHeading: current?.heading || "",
+    previousHeading: previous?.heading || "",
+    allHeadings: topics.map((t) => t.heading),
+    completedUpToIndex: idx - 1,
+    lastTwoExchanges,
+  };
+}
+
+function formatExchanges(exchanges) {
+  if (!exchanges || !exchanges.length) return "(none)";
+  return exchanges.map((m) => `${m.role}: ${m.content}`).join("\n");
+}
+
+function sessionSummary(session) {
+  const idx = session.plan?.currentTopicIndex ?? 0;
+  const current = session.plan?.topics?.[idx];
+  return {
+    id: session._id,
+    teachingState: session.teachingState,
+    status: session.status,
+    interactionCount: session.interactionCount,
+    checksPassed: session.checksPassed,
+    conversationId: session.conversationId || null,
+    currentTopicIndex: idx,
+    totalTopics: session.plan?.topics?.length || 0,
+    // Lets the client keep its header / roadmap highlight in sync with the
+    // topic the AI is actually teaching, without an extra round-trip.
+    currentTopicId: current?.topicId || null,
+    currentTopicHeading: current?.heading || null,
+  };
+}
+
+// ─── Compact prompt builders (teach / evaluate / scoped Q&A) ────────────────
+
+function buildTeachPrompt({ path, current, compact, studentLevel }) {
+  return `You are VoxCode, an expert AI coding teacher running a structured course.
+
+## Course position
+- Path: ${path.title}
+- Student level: ${studentLevel}
+- Completed topics (up to index): ${compact.completedUpToIndex}
+- Previous topic: "${compact.previousHeading || "none (this is the first topic)"}"
+- TEACH NOW (exact topic, index ${compact.currentTopicIndex}): "${current.heading}"
+- Full syllabus: ${compact.allHeadings.map((h, i) => `${i}. ${h}`).join(" | ")}
+
+## Recent conversation (last two exchanges)
+${formatExchanges(compact.lastTwoExchanges)}
+
+## Your job — two phases in this single response
+1. TEACHING: teach EXACTLY "${current.heading}". Do not teach any other topic; do not jump ahead or behind.
+   - Start from the basics, use a short real-world analogy, then a small code example with its key lines explained.
+   - Use markdown (headings, bold, short lists, fenced code blocks) for readability.
+2. UNDERSTANDING: ask EXACTLY 3 check questions about "${current.heading}".
+   - Mix types: one prediction ("what does this print?"), one difference/recall, one "explain in your own words".
+   - For multiple choice, label the options and tell the student to reply with the option number/letter.
+   - Do NOT reveal the answers. Wait for the student.
+
+## Response format
+Respond as minified JSON on a single line. No markdown fences around the JSON.
+{"message":"<full teaching response + the 3 questions, markdown ok>","questions":[{"id":1,"type":"prediction|multiple_choice|difference|recall|explain","prompt":"...","options":["..."]}],"state":"awaiting_answer"}`;
+}
+
+function buildEvaluatePrompt({ path, current, pendingQuestions, studentAnswer, compact, studentLevel }) {
+  return `You are VoxCode, an expert AI coding teacher grading a student's answers.
+
+## Context
+- Path: ${path.title}
+- Topic: "${current.heading}" (index ${compact.currentTopicIndex})
+- Level: ${studentLevel}
+- The 3 questions you asked:
+${pendingQuestions.map((q, i) => `${i + 1}. [${q.type}] ${q.prompt}${q.options ? ` (options: ${q.options.join(", ")})` : ""}`).join("\n")}
+- The student's answer: """${studentAnswer}"""
+
+## Recent conversation (last two exchanges)
+${formatExchanges(compact.lastTwoExchanges)}
+
+## Your job — UNDERSTANDING gate
+First decide what the student's message is:
+- **(A) An answer** to the 3 questions above, OR
+- **(B) A new question** that is NOT an answer (e.g. "what is X?", "why does Y happen?").
+
+If **(B) a question**: answer it briefly and STRICTLY using the current topic ("${current.heading}") and previously completed topics — never introduce a future topic. Then remind them you're still waiting for the 3 answers. Set handledAs:"question", understood:false, evaluations:[], questions:[] (the original 3 stay pending), state:"awaiting_answer".
+
+If **(A) an answer**:
+1. Grade it against the 3 questions. For each question the answer addresses, mark correct / partially_correct / incorrect with 1-2 sentences of kind, corrective feedback. Set handledAs:"answer".
+2. Decide "understood": true ONLY if the student clearly grasped the topic (majority correct AND the "explain in your own words" answer is sound). Be lenient on formatting, strict on concepts.
+3. If understood: confirm briefly and say you are ready for the next topic. Do NOT teach the next topic.
+4. If NOT understood: re-explain ONLY the missed part from a different angle, then ask 1-2 new check questions in "questions". Set understood:false.
+
+## Response format
+Respond as minified JSON on a single line. No markdown fences.
+{"handledAs":"answer","evaluations":[{"id":1,"result":"correct|partially_correct|incorrect","feedback":"..."}],"understood":true,"message":"<feedback + re-explanation or 'ready for next'>","questions":[],"state":"ready_for_next"}
+(If not understood: understood:false, state:"reviewing", include new questions. If the message was a question: handledAs:"question", understood:false, evaluations:[], questions:[], state:"awaiting_answer".)`;
+}
+
+function buildScopedQaPrompt({ path, current, compact, studentQuestion, completedHeadings, studentLevel }) {
+  return `You are VoxCode, an expert AI coding teacher. The student is mid-course and asks a free-form question.
+
+## Course position
+- Path: ${path.title}
+- Current topic: "${current.heading}" (index ${compact.currentTopicIndex})
+- Completed topics: ${completedHeadings.length ? completedHeadings.map((h, i) => `${i}. ${h}`).join(" | ") : "none yet"}
+- Student level: ${studentLevel}
+
+## Recent conversation (last two exchanges)
+${formatExchanges(compact.lastTwoExchanges)}
+
+## The student's question
+"""${studentQuestion}"""
+
+## Your job — SCOPED answer
+Answer the student's question STRICTLY using the current topic ("${current.heading}") and previously completed topics. Do NOT teach or introduce any future / not-yet-taught topic.
+- If the question is about a future topic, politely defer: "We'll cover that when we get there — let's focus on ${current.heading} for now."
+- Keep it focused and helpful; use markdown for readability.
+
+## Response format
+Respond as minified JSON on a single line. No markdown fences.
+{"message":"<your scoped answer>","state":"teaching"}`;
+}
+
+// ─── New teaching flow (teach → answer → scoped Q&A) ────────────────────────
+
+async function appendToConversation(conversation, role, content) {
+  if (!conversation || !content) return;
+  conversation.messages.push({ role, content, inputMode: "text", modality: "text" });
+  const max = Conversation.MAX_STORED_MESSAGES;
+  if (conversation.messages.length > max) conversation.messages = conversation.messages.slice(-max);
+  await conversation.save();
+}
+
+async function getSessionWithPlan(userId, sessionId) {
+  const session = await TeachingSession.findOne({ _id: sessionId, user: userId });
+  if (!session) {
+    const e = new Error("Teaching session not found");
+    e.status = 404;
+    throw e;
+  }
+  return session;
+}
+
+async function updateMemoryAfterTurn(userId, session, teachingState) {
+  try {
+    const mem = await LearningMemory.findOne({ user: userId });
+    if (!mem) return;
+    mem.lastActivity = new Date();
+    mem.learningSession = {
+      ...(mem.learningSession?.toObject?.() || {}),
+      status: session.status,
+      teachingState,
+      lastActivity: new Date(),
+      learningPath: session.learningPath,
+      stage: session.stage,
+      topic: session.topic,
+      interactionCount: session.interactionCount,
+      checksPassed: session.checksPassed,
+    };
+    await mem.save();
+  } catch {}
+}
+
+async function loadSessionContext(userId, session) {
+  const [path, roadmap, mem] = await Promise.all([
+    LearningPath.findById(session.learningPath).lean(),
+    buildLearningRoadmap(session.learningPath),
+    LearningMemory.findOne({ user: userId }).lean(),
+  ]);
+  if (!path) {
+    const e = new Error("LearningPath not found");
+    e.status = 404;
+    throw e;
+  }
+  ensurePlan(session, roadmap.flatTopics);
+  const convo = await resolvePathConversation(userId, session.learningPath, path.title);
+  session.conversationId = convo._id;
+  const studentLevel = mem?.currentLevel || mem?.assessmentLevel || "beginner";
+  return { path, convo, studentLevel };
+}
+
+/**
+ * Teach the current topic and ask 3 check questions. Triggered by the "Next"
+ * button, and auto-invoked for the first topic after path selection.
+ */
+async function teachNextTopic(userId, sessionId) {
+  const session = await getSessionWithPlan(userId, sessionId);
+  if (session.status !== "active") {
+    const e = new Error("Session is not active");
+    e.status = 400;
+    throw e;
+  }
+
+  const { path, convo, studentLevel } = await loadSessionContext(userId, session);
+  const topics = session.plan.topics;
+  let idx = session.plan.currentTopicIndex || 0;
+
+  // Decide whether to advance past the current topic. "/next" is an explicit
+  // "move on" signal from the client, so advance when the current topic is
+  // already completed (answered correctly) OR when the student skips ahead
+  // with questions still pending. Stay put only for the very first teach
+  // (nothing pending, not yet completed) so topic 0 is taught on auto-start.
+  const currentTopic = topics[idx];
+  const hasPending = (session.pendingQuestions?.length || 0) > 0;
+  const currentCompleted = currentTopic?.status === "completed";
+  if (currentTopic && (currentCompleted || hasPending)) {
+    if (!currentCompleted) currentTopic.status = "completed"; // advisory skip
+    idx += 1;
+    session.plan.currentTopicIndex = idx;
+  }
+
+  // Path already fully taught?
+  if (idx >= topics.length) {
+    session.teachingState = "completed";
+    await session.save();
+    return {
+      message: "You've completed every topic in this path! 🎉 Review a topic from the roadmap or pick a new path.",
+      questions: [],
+      topicIndex: idx,
+      state: "completed",
+      pathCompleted: true,
+      session: sessionSummary(session),
+    };
+  }
+
+  const current = topics[idx];
+  const compact = getCompactState(session, convo);
+  const systemPrompt = buildTeachPrompt({ path, current, compact, studentLevel });
+
+  const raw = await generateResponse({
+    history: [],
+    message: `Please teach the topic "${current.heading}" now and finish with exactly 3 check questions.`,
+    language: "javascript",
+    level: studentLevel,
+    teachingMode: "learn",
+    systemPrompt,
+    codingContext: "",
+  });
+
+  const parsed = raw.parsed || {};
+  const replyText =
+    typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply;
+  const questions = normalizeQuestions(parsed.questions);
+
+  session.teachingState = "awaiting_answer";
+  session.pendingQuestions = questions;
+  session.lastActivity = new Date();
+  session.interactionCount += 1;
+  topics.forEach((t, i) => {
+    t.status = i < idx ? "completed" : i === idx ? "current" : "pending";
+  });
+  syncCurrentTopic(session);
+  await session.save();
+
+  await appendToConversation(convo, "assistant", replyText);
+  await updateMemoryAfterTurn(userId, session, session.teachingState);
+
+  return {
+    message: replyText,
+    questions,
+    topicIndex: idx,
+    topicHeading: current.heading,
+    state: session.teachingState,
+    pathCompleted: false,
+    session: sessionSummary(session),
+  };
+}
+
+/**
+ * Grade the student's answers to the pending questions (UNDERSTANDING gate).
+ * If there are no pending questions, falls back to a scoped Q&A answer.
+ */
+async function submitAnswer(userId, sessionId, studentAnswer) {
+  const session = await getSessionWithPlan(userId, sessionId);
+  const pending = session.pendingQuestions || [];
+
+  if (!pending.length) {
+    return askScopedQuestion(userId, sessionId, studentAnswer);
+  }
+  if (!studentAnswer || typeof studentAnswer !== "string" || !studentAnswer.trim()) {
+    const e = new Error("Answer required");
+    e.status = 400;
+    throw e;
+  }
+  if (session.status !== "active") {
+    const e = new Error("Session is not active");
+    e.status = 400;
+    throw e;
+  }
+
+  const { path, convo, studentLevel } = await loadSessionContext(userId, session);
+  const idx = session.plan.currentTopicIndex || 0;
+  const current = session.plan.topics[idx] || { heading: "the current topic" };
+  const compact = getCompactState(session, convo);
+  const answer = studentAnswer.trim().slice(0, 4000);
+
+  const systemPrompt = buildEvaluatePrompt({
+    path,
+    current,
+    pendingQuestions: pending,
+    studentAnswer: answer,
+    compact,
+    studentLevel,
+  });
+
+  const raw = await generateResponse({
+    history: [],
+    message: answer,
+    language: "javascript",
+    level: studentLevel,
+    teachingMode: "learn",
+    systemPrompt,
+    codingContext: "",
+  });
+
+  const parsed = raw.parsed || {};
+  const replyText =
+    typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply;
+  // The AI classifies the message as an answer OR a (scoped) question.
+  const askedQuestion = parsed.handledAs === "question";
+  const understood = !askedQuestion && parsed.understood === true;
+  const evaluations = Array.isArray(parsed.evaluations) ? parsed.evaluations : [];
+
+  session.interactionCount += 1;
+  session.lastActivity = new Date();
+  if (askedQuestion) {
+    // Student asked a question instead of answering — keep the 3 questions
+    // pending and stay in the awaiting-answer state.
+    session.teachingState = "awaiting_answer";
+  } else {
+    if (understood) session.checksPassed += 1;
+    session.teachingState = understood ? "ready_for_practice" : "reviewing";
+    session.pendingQuestions = understood ? [] : normalizeQuestions(parsed.questions);
+    if (understood) {
+      const topics = session.plan.topics;
+      if (topics[idx]) topics[idx].status = "completed";
+    }
+  }
+  await session.save();
+
+  await appendToConversation(convo, "user", answer);
+  await appendToConversation(convo, "assistant", replyText);
+  await updateMemoryAfterTurn(userId, session, session.teachingState);
+
+  return {
+    message: replyText,
+    evaluations,
+    understood,
+    askedQuestion,
+    questions: session.pendingQuestions || [],
+    state: session.teachingState,
+    session: sessionSummary(session),
+  };
+}
+
+/**
+ * Answer a free-form student question, scoped strictly to the current +
+ * completed topics (never teaches ahead).
+ */
+async function askScopedQuestion(userId, sessionId, question) {
+  const session = await getSessionWithPlan(userId, sessionId);
+  if (!question || typeof question !== "string" || !question.trim()) {
+    const e = new Error("Question required");
+    e.status = 400;
+    throw e;
+  }
+  if (session.status !== "active") {
+    const e = new Error("Session is not active");
+    e.status = 400;
+    throw e;
+  }
+
+  const { path, convo, studentLevel } = await loadSessionContext(userId, session);
+  const topics = session.plan.topics;
+  const idx = session.plan.currentTopicIndex || 0;
+  const current = topics[idx] || { heading: "the current topic" };
+  const completedHeadings = topics.slice(0, idx).map((t) => t.heading);
+  const compact = getCompactState(session, convo);
+  const q = question.trim().slice(0, 4000);
+
+  const systemPrompt = buildScopedQaPrompt({
+    path,
+    current,
+    compact,
+    studentQuestion: q,
+    completedHeadings,
+    studentLevel,
+  });
+
+  const raw = await generateResponse({
+    history: [],
+    message: q,
+    language: "javascript",
+    level: studentLevel,
+    teachingMode: "learn",
+    systemPrompt,
+    codingContext: "",
+  });
+
+  const parsed = raw.parsed || {};
+  const replyText =
+    typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply;
+
+  session.lastActivity = new Date();
+  await session.save();
+
+  await appendToConversation(convo, "user", q);
+  await appendToConversation(convo, "assistant", replyText);
+
+  return {
+    message: replyText,
+    questions: session.pendingQuestions || [],
+    state: session.teachingState,
+    session: sessionSummary(session),
+  };
+}
+
+/**
+ * Dispatch an incoming student message: grade it if questions are pending,
+ * otherwise treat it as a scoped Q&A question.
+ */
+async function handleMessage(userId, sessionId, message) {
+  const session = await getSessionWithPlan(userId, sessionId);
+  if (session.pendingQuestions?.length && session.status === "active") {
+    return submitAnswer(userId, sessionId, message);
+  }
+  return askScopedQuestion(userId, sessionId, message);
 }
 
 function buildTeacherSystemPrompt({ roadmap, currentTopic, currentStage, path, studentLevel, strengths, weakTopics, teachingState, recentConversation, assessment }) {
@@ -205,86 +728,70 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
     e.status = 404;
     throw e;
   }
-  let topic = null;
-  let stage = null;
-  if (topicId) {
-    topic = await Topic.findById(topicId).lean();
-    if (!topic) {
-      const e = new Error("Topic not found");
-      e.status = 404;
-      throw e;
-    }
-    stage = await Stage.findById(topic.stage).lean();
-    if (!stage || !stage.learningPath || stage.learningPath.toString() !== learningPathId.toString()) {
-      const e = new Error("Topic does not belong to this learning path");
-      e.status = 400;
-      throw e;
-    }
-    if ((topic.status && topic.status !== "published") || (stage.status && stage.status !== "published")) {
-      const e = new Error("Topic is not available in published roadmap");
-      e.status = 400;
-      throw e;
-    }
-    const roadmap = await buildLearningRoadmap(learningPathId);
-    if (!roadmap.flatTopics.some((t) => t.id.toString() === topic._id.toString())) {
-      const e = new Error("Topic is not available in published roadmap");
-      e.status = 400;
-      throw e;
-    }
-  } else {
-    // No topic provided — use student's current or roadmap first
-    const mem = await LearningMemory.findOne({ user: userId }).lean();
-    if (mem?.currentTopic) {
-      topic = await Topic.findById(mem.currentTopic).lean();
-      if (topic) stage = await Stage.findById(topic.stage).lean();
-    }
-    if (!topic) {
-      const roadmap = await buildLearningRoadmap(learningPathId);
-      if (roadmap.flatTopics.length > 0) {
-        const first = roadmap.flatTopics[0];
-        topic = await Topic.findById(first.id).lean();
-        stage = await Stage.findById(topic.stage).lean();
-      }
-    }
+  // Hidden paths (not in the visibility allowlist) cannot be started.
+  if (!isPathVisible(path.slug)) {
+    const e = new Error("This learning path is not available");
+    e.status = 403;
+    throw e;
   }
-  if (!topic) {
-    const e = new Error("No topic available for this path");
+  const roadmap = await buildLearningRoadmap(learningPathId);
+  const flatTopics = roadmap.flatTopics;
+  if (!flatTopics.length) {
+    const e = new Error("No topics available for this path");
     e.status = 400;
     throw e;
   }
-  if (!stage) stage = await Stage.findById(topic.stage).lean();
 
-  // Find active session for this user+path+topic
-  let session = await TeachingSession.findActive(userId, learningPathId, topic._id);
+  // Resolve a starting topic index when an explicit topicId is provided.
+  let startIndex = 0;
+  if (topicId && mongoose.Types.ObjectId.isValid(topicId)) {
+    const idx = flatTopics.findIndex((t) => t.id.toString() === topicId.toString());
+    if (idx !== -1) startIndex = idx;
+  }
+
+  const convo = await resolvePathConversation(userId, learningPathId, path.title);
+
+  // Path-level session: one active session per user + path. The plan tracks
+  // progress through every topic, so topicId no longer selects the session.
+  let session = await TeachingSession.findOne({
+    user: userId,
+    learningPath: learningPathId,
+    status: "active",
+  }).sort({ updatedAt: -1 });
+
   if (session) {
-    // resume — update lastActivity and (re)link to the path's dedicated
-    // Conversation so all topics of this path share one history
+    // resume — refresh link, ensure a plan exists, sync current topic
     session.lastActivity = new Date();
-    const convo = await resolvePathConversation(userId, learningPathId, path.title);
     session.conversationId = convo._id;
+    ensurePlan(session, flatTopics);
+    syncCurrentTopic(session);
     await session.save();
     return session;
   }
-  // Create new — link to the path's dedicated Conversation for history
-  const convo = await resolvePathConversation(userId, learningPathId, path.title);
+
+  // Create new path-level session anchored on the starting topic
+  const firstTopic = flatTopics[Math.min(startIndex, flatTopics.length - 1)];
   session = await TeachingSession.create({
     user: userId,
     learningPath: learningPathId,
-    stage: stage?._id,
-    topic: topic._id,
+    stage: firstTopic.stageId,
+    topic: firstTopic.id,
     teachingState: "teaching",
     status: "active",
     conversationId: convo._id,
   });
+  buildPlan(session, flatTopics, startIndex);
+  syncCurrentTopic(session);
+
   // Sync LearningMemory
   const mem = await LearningMemory.findOrCreate(userId);
   mem.activeLearningPath = learningPathId;
   mem.activeLearningGoal = { type: "learning_path", learningPath: learningPathId, name: path.title };
-  mem.currentStage = stage?._id;
-  mem.currentTopic = topic._id;
+  mem.currentStage = firstTopic.stageId;
+  mem.currentTopic = firstTopic.id;
   // try to find a lesson for this topic
   try {
-    const lesson = await Lesson.findOne({ topic: topic._id, status: "published" }).lean();
+    const lesson = await Lesson.findOne({ topic: firstTopic.id, status: "published" }).lean();
     if (lesson) mem.currentLesson = lesson._id;
   } catch {}
   mem.learningSession = {
@@ -294,8 +801,8 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
     startedAt: new Date(),
     lastActivity: new Date(),
     learningPath: learningPathId,
-    stage: stage?._id,
-    topic: topic._id,
+    stage: firstTopic.stageId,
+    topic: firstTopic.id,
     interactionCount: 0,
     checksPassed: 0,
   };
@@ -305,9 +812,9 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
   // Meaningful events only (Step 7) — never per-message.
   try {
     const { recordEvent } = require("./memoryUpdateService");
-    await recordEvent(userId, { type: "session_started", learningPath: learningPathId, stage: stage?._id, topic: topic._id, detail: topic.title });
-    await recordEvent(userId, { type: "topic_started", learningPath: learningPathId, stage: stage?._id, topic: topic._id, detail: topic.title });
+    await recordEvent(userId, { type: "session_started", learningPath: learningPathId, stage: firstTopic.stageId, topic: firstTopic.id, detail: firstTopic.title });
   } catch {}
+  await session.save();
   return session;
 }
 
@@ -623,6 +1130,12 @@ module.exports = {
   processMessage,
   completeTopic,
   ensureConversationLink,
+  // New curriculum-driven teaching flow
+  teachNextTopic,
+  submitAnswer,
+  askScopedQuestion,
+  handleMessage,
+  ensureSessionPlanLoaded,
   buildTeacherSystemPrompt: buildTeacherSystemPrompt,
   TEACHING_STATES,
   SUGGESTED_ACTIONS,

@@ -2,6 +2,7 @@ const Technology = require("../models/Technology");
 const LearningPath = require("../models/LearningPath");
 const Stage = require("../models/Stage");
 const Topic = require("../models/Topic");
+const { VISIBLE_PATH_SLUGS } = require("../config/pathVisibility");
 
 const CATEGORIES = [
   { id: "programming_languages", slug: "programming_languages", name: "Programming Languages", description: "Core languages for every developer" },
@@ -60,6 +61,9 @@ exports.getPaths = async (req, res) => {
     if (active !== undefined) q.active = active === "true";
     // default to published only
     q.status = "published";
+    // Only the allowlisted paths are user-visible (first release). Other
+    // published paths stay in the database but are hidden from the picker.
+    q.slug = { $in: VISIBLE_PATH_SLUGS };
     const paths = await LearningPath.find(q).populate("technologies").populate("prerequisites").sort({ order: 1, title: 1 });
 
     // Curriculum counts — course-only paths have no Stage/Topic docs, so the
@@ -102,6 +106,8 @@ exports.getPathById = async (req, res) => {
       _id: req.params.pathId,
       status: "published",
       active: { $ne: false },
+      // Hidden paths are not accessible directly.
+      slug: { $in: VISIBLE_PATH_SLUGS },
     }).populate("technologies").populate("prerequisites");
     if (!path) return res.status(404).json({ message: "Learning path not found" });
     const stages = await Stage.find({ learningPath: path._id, status: "published" }).sort({ order: 1 });

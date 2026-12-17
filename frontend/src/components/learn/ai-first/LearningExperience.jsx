@@ -26,6 +26,9 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
   const [completing, setCompleting] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [topicError, setTopicError] = useState(null);
+  // Latest topic the AI is teaching, kept in sync from session summaries so
+  // the header / roadmap highlight never lag behind the lesson.
+  const [lastTopicInfo, setLastTopicInfo] = useState(null);
 
   const loadData = useCallback(async () => {
     if (!pathId) return;
@@ -86,6 +89,10 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
         // first message — keep it in sync so history resume works on reload.
         conversationId: sess.conversationId || prev.conversationId,
       } : prev);
+      // Keep the header / roadmap highlight aligned with the taught topic.
+      if (sess.currentTopicHeading) {
+        setLastTopicInfo({ id: sess.currentTopicId, title: sess.currentTopicHeading });
+      }
     }
   }, []);
 
@@ -206,7 +213,11 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
     );
   }
 
-  const currentTopic = position?.current;
+  // Prefer the topic the AI is actually teaching (synced via session summary)
+  // so the header never lags behind the lesson; fall back to roadmap position.
+  const currentTopic = lastTopicInfo?.title
+    ? { id: lastTopicInfo.id, title: lastTopicInfo.title }
+    : position?.current;
   const pathTitle = roadmap?.path?.title || 'Learning Path';
   const completedIds = new Set((summary?.completedTopics || []).map(t => typeof t === 'string' ? t : t?._id));
   const reviewIds = new Set(reviewItems.filter(r => r.topicId).map(r => r.topicId));
@@ -360,14 +371,6 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
                         >
                           <Code2 className="w-3.5 h-3.5" /> Practice in Code
                         </button>
-                        <button
-                          onClick={handleCompleteTopic}
-                          disabled={completing}
-                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500/15 text-xs text-emerald-400 hover:bg-emerald-500/25 flex items-center gap-1.5 disabled:opacity-40 ml-auto sm:px-3"
-                        >
-                          {completing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
-                          Complete & Next
-                        </button>
                       </>
                     )}
                     {teachingState === 'mini_quiz' && (
@@ -376,14 +379,6 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
                         className="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 text-xs text-cyan-400 hover:bg-cyan-500/25 flex items-center gap-1.5 sm:px-3"
                       >
                         <BookOpen className="w-3.5 h-3.5" /> Start Quiz
-                      </button>
-                    )}
-                    {progression?.decision === 'READY' && progression?.nextTopic && (
-                      <button
-                        onClick={handleNextTopic}
-                        className="px-2.5 py-1.5 rounded-lg bg-cyan-500/15 text-xs text-cyan-400 hover:bg-cyan-500/25 flex items-center gap-1.5 ml-auto sm:px-3"
-                      >
-                        Next Topic <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     )}
                     {progression?.decision === 'REVIEW' && (
