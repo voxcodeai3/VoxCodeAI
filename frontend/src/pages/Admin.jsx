@@ -594,6 +594,7 @@ function UserRow({
   onMakeAdmin,
   onEditPerms,
   onRemoveAdmin,
+  onResetProgress,
 }) {
   const isSuper = u.role === "super_admin";
   return (
@@ -709,6 +710,15 @@ function UserRow({
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
               )}
+              {perms.deleteUsers && u.role !== "super_admin" && (
+                <button
+                  onClick={() => onResetProgress(u)}
+                  className="p-1.5 rounded-md text-white/40 hover:text-amber-300 hover:bg-amber-500/10"
+                  title="Reset Progress"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              )}
             </>
           )}
         </div>
@@ -726,6 +736,7 @@ function UserCard({
   onMakeAdmin,
   onEditPerms,
   onRemoveAdmin,
+  onResetProgress,
 }) {
   const isSuper = u.role === "super_admin";
   return (
@@ -811,6 +822,15 @@ function UserCard({
               >
                 <Trash2 className="h-3 w-3" />
                 Delete
+              </button>
+            )}
+            {perms.deleteUsers && (
+              <button
+                onClick={() => onResetProgress(u)}
+                className="flex items-center gap-1 px-2 py-1.5 rounded-md text-white/40 hover:text-amber-300 hover:bg-amber-500/10 text-[11px]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                Reset
               </button>
             )}
           </>
@@ -1583,6 +1603,10 @@ export default function Admin() {
   const [editingPerms, setEditingPerms] = useState(false);
   const [removeTarget, setRemoveTarget] = useState(null);
   const [removing, setRemoving] = useState(false);
+  const [resetTarget, setResetTarget] = useState(null);
+  const [resetting, setResetting] = useState(false);
+  const [resetAllOpen, setResetAllOpen] = useState(false);
+  const [resettingAll, setResettingAll] = useState(false);
   const [toast, setToast] = useState(null);
 
   const perms = user?.permissions || {};
@@ -1743,6 +1767,46 @@ export default function Admin() {
       });
     } finally {
       setDeleting(false);
+    }
+  };
+
+  const handleResetProgress = async () => {
+    if (!resetTarget) return;
+    setResetting(true);
+    try {
+      const res = await api.post(
+        `/admin/users/${resetTarget.id}/reset-progress`,
+      );
+      const name = resetTarget.name;
+      setResetTarget(null);
+      showToast(res.data?.message || `Progress reset for "${name}".`);
+      fetchUsers(pagination.page);
+      fetchStats();
+    } catch (err) {
+      showToast({
+        type: "error",
+        text: err.response?.data?.message || "Unable to reset progress.",
+      });
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const handleResetAllProgress = async () => {
+    setResettingAll(true);
+    try {
+      const res = await api.post("/admin/reset-all-progress");
+      setResetAllOpen(false);
+      showToast(res.data?.message || "All students' progress has been reset.");
+      fetchUsers(pagination.page);
+      fetchStats();
+    } catch (err) {
+      showToast({
+        type: "error",
+        text: err.response?.data?.message || "Unable to reset progress.",
+      });
+    } finally {
+      setResettingAll(false);
     }
   };
 
@@ -1998,6 +2062,16 @@ export default function Admin() {
                 </select>
                 <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-3 w-3 text-white/30 pointer-events-none" />
               </div>
+              {perms.deleteUsers && (
+                <button
+                  onClick={() => setResetAllOpen(true)}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border border-rose-500/20 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 text-xs whitespace-nowrap"
+                  title="Reset learning progress for all students"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset All Progress
+                </button>
+              )}
             </div>
             {loading && (
               <div className="flex items-center justify-center py-12">
@@ -2067,6 +2141,7 @@ export default function Admin() {
                           canManage={canManage}
                           onView={handleView}
                           onDelete={setDeleteTarget}
+                          onResetProgress={setResetTarget}
                           onMakeAdmin={setMakeAdminTarget}
                           onEditPerms={(usr) => {
                             const adm = {
@@ -2096,6 +2171,7 @@ export default function Admin() {
                       canManage={canManage}
                       onView={handleView}
                       onDelete={setDeleteTarget}
+                      onResetProgress={setResetTarget}
                       onMakeAdmin={setMakeAdminTarget}
                       onEditPerms={(usr) => {
                         const adm = {
@@ -2294,6 +2370,24 @@ export default function Admin() {
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}
         loading={deleting}
+      />
+      <ConfirmDialog
+        open={!!resetTarget}
+        title="Reset this student's progress?"
+        message={`This will erase "${resetTarget?.name}"'s teaching sessions, teaching chat history, completed topics, quiz/exercise results, and learning position. Their account, general chats, and initial level are kept. This cannot be undone.`}
+        confirmLabel="Reset Progress"
+        onConfirm={handleResetProgress}
+        onCancel={() => setResetTarget(null)}
+        loading={resetting}
+      />
+      <ConfirmDialog
+        open={resetAllOpen}
+        title="Reset progress for ALL students?"
+        message={`This will erase ALL students' teaching sessions, teaching chat history, completed topics, quiz/exercise results, and learning position. Accounts, general chats, the curriculum, and interviews are kept. This cannot be undone.`}
+        confirmLabel="Reset All Progress"
+        onConfirm={handleResetAllProgress}
+        onCancel={() => setResetAllOpen(false)}
+        loading={resettingAll}
       />
       {makeAdminTarget && (
         <MakeAdminDialog

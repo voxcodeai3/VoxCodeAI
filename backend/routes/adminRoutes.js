@@ -13,6 +13,7 @@ const { Lesson } = require("../models/Course");
 const ttsService = require("../services/ttsService");
 const emailService = require("../services/emailService");
 const { modelManager } = require("../services/modelManager");
+const { resetUserProgress, resetAllProgress } = require("../services/progressResetService");
 
 // All admin routes require auth + admin
 router.use(authMiddleware, requireAdmin);
@@ -660,5 +661,54 @@ router.delete("/users/:id", requirePermission("deleteUsers"), async (req, res) =
     return res.status(500).json({ message: "Failed to delete user" });
   }
 });
+
+// ─── POST /api/admin/users/:id/reset-progress ──────────────────────
+// Clears ONE student's learning progress (keeps their account, general chats,
+// interviews, level, and projects).
+router.post(
+  "/users/:id/reset-progress",
+  requirePermission("deleteUsers"),
+  async (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({ message: "Invalid user ID" });
+      }
+      const user = await User.findById(id).select("role name email").lean();
+      if (!user) {
+        return res.status(404).json({ message: "User not found" });
+      }
+      const result = await resetUserProgress(id);
+      return res.json({
+        message: `Learning progress for "${user.name}" has been reset.`,
+        ...result,
+      });
+    } catch (err) {
+      console.error("Admin reset user progress error:", err);
+      return res.status(500).json({ message: "Failed to reset user progress" });
+    }
+  },
+);
+
+// ─── POST /api/admin/reset-all-progress ────────────────────────────
+// Clears learning progress for ALL students at once.
+router.post(
+  "/reset-all-progress",
+  requirePermission("deleteUsers"),
+  async (req, res) => {
+    try {
+      const result = await resetAllProgress();
+      return res.json({
+        message: "Learning progress has been reset for all students.",
+        ...result,
+      });
+    } catch (err) {
+      console.error("Admin reset all progress error:", err);
+      return res
+        .status(500)
+        .json({ message: "Failed to reset progress for all students" });
+    }
+  },
+);
 
 module.exports = router;
