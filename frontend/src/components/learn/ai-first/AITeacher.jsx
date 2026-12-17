@@ -4,6 +4,32 @@ import api from '../../../services/api';
 import { useVoice } from '../../../context/VoiceContext';
 import Markdown from '../../Markdown';
 
+/**
+ * Extract a clean, human-readable message from an AI response.
+ * The backend may occasionally return raw JSON (e.g. a legacy prompt that asks
+ * the model to emit `{"message":...,"questions":[...]}`). We parse it and pull
+ * out the readable text so raw JSON objects are never dumped into the chat.
+ */
+function extractAiMessage(raw) {
+  if (!raw) return '';
+  let content = String(raw).trim();
+  if (content.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(content);
+      if (parsed && typeof parsed === 'object') {
+        content =
+          parsed.message ||
+          parsed.reply ||
+          parsed.content ||
+          (typeof parsed.message === 'string' ? parsed.message : JSON.stringify(parsed));
+      }
+    } catch {
+      // Not valid JSON — keep the original string.
+    }
+  }
+  return content;
+}
+
 export default function AITeacher({ sessionId, session, onStateChange, onMessage }) {
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -37,7 +63,7 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
       setMessages(prev => [...prev, {
         id: `ai-${Date.now()}`,
         role: 'assistant',
-        content: data.message || '',
+        content: extractAiMessage(data.message),
         timestamp: new Date(),
       }]);
       onStateChange?.(data.state, data.session);
@@ -140,7 +166,7 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
       const aiMsg = {
         id: `ai-${Date.now()}`,
         role: 'assistant',
-        content: data.message || '',
+        content: extractAiMessage(data.message),
         timestamp: new Date(),
       };
       setMessages(prev => [...prev, aiMsg]);
