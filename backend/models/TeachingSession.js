@@ -28,6 +28,8 @@ const teachingSessionSchema = new mongoose.Schema(
     // lightweight stats for completion condition
     interactionCount: { type: Number, default: 0 },
     checksPassed: { type: Number, default: 0 },
+    // Links this teaching session to its Conversation record for history resume
+    conversationId: { type: mongoose.Schema.Types.ObjectId, ref: "Conversation" },
   },
   { timestamps: true, versionKey: false }
 );

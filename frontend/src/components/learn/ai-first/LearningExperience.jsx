@@ -77,7 +77,15 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
   const handleStateChange = useCallback((newState, sess) => {
     setTeachingState(newState);
     if (sess) {
-      setSession(prev => prev ? { ...prev, teachingState: newState, interactionCount: sess.interactionCount, checksPassed: sess.checksPassed } : prev);
+      setSession(prev => prev ? {
+        ...prev,
+        teachingState: newState,
+        interactionCount: sess.interactionCount,
+        checksPassed: sess.checksPassed,
+        // Backend links (or creates) the history Conversation lazily on the
+        // first message — keep it in sync so history resume works on reload.
+        conversationId: sess.conversationId || prev.conversationId,
+      } : prev);
     }
   }, []);
 

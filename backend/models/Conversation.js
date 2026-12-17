@@ -14,6 +14,11 @@ const messageSchema = new mongoose.Schema(
 
 const TITLE_MAX_LENGTH = 80;
 
+// Hard cap on stored messages per conversation (document size control).
+// Every writer/reader of conversation.messages should use this constant so
+// storage and retrieval limits stay consistent.
+const MAX_STORED_MESSAGES = 200;
+
 const conversationSchema = new mongoose.Schema(
   {
     userId: {
@@ -65,4 +70,7 @@ conversationSchema.statics.generateTitle = function (content) {
   return title || "New Conversation";
 };
 
-module.exports = mongoose.model("Conversation", conversationSchema);
+const Conversation = mongoose.model("Conversation", conversationSchema);
+Conversation.MAX_STORED_MESSAGES = MAX_STORED_MESSAGES;
+
+module.exports = Conversation;

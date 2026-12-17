@@ -51,6 +51,29 @@ function nextState(current, evaluation) {
   return "reviewing";
 }
 
+/**
+ * Ensure a TeachingSession has a linked Conversation record for history.
+ * Creates one if missing, or returns the existing linked conversation.
+ */
+async function linkConversationToSession(session, userId, topicTitle) {
+  if (session.conversationId) {
+    const existing = await Conversation.findById(session.conversationId);
+    if (existing) return existing;
+  }
+  const convo = await Conversation.findOne({ userId }).sort({ updatedAt: -1 });
+  if (convo) {
+    session.conversationId = convo._id;
+    return convo;
+  }
+  const created = await Conversation.create({
+    userId,
+    title: `Teaching: ${topicTitle}`,
+    messages: [],
+  });
+  session.conversationId = created._id;
+  return created;
+}
+
 function buildTeacherSystemPrompt({ roadmap, currentTopic, currentStage, path, studentLevel, strengths, weakTopics, teachingState, recentConversation, assessment }) {
   const levelGuidance =
     studentLevel === "beginner"
@@ -227,12 +250,20 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
   // Find active session for this user+path+topic
   let session = await TeachingSession.findActive(userId, learningPathId, topic._id);
   if (session) {
-    // resume — update lastActivity
+    // resume — update lastActivity and ensure a Conversation is linked
     session.lastActivity = new Date();
+    if (!session.conversationId) {
+      await linkConversationToSession(session, userId, topic.title);
+    }
     await session.save();
     return session;
   }
-  // Create new
+  // Create new — also create a linked Conversation for history
+  const convo = await Conversation.create({
+    userId,
+    title: `Teaching: ${topic.title}`,
+    messages: [],
+  });
   session = await TeachingSession.create({
     user: userId,
     learningPath: learningPathId,
@@ -240,6 +271,7 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
     topic: topic._id,
     teachingState: "teaching",
     status: "active",
+    conversationId: convo._id,
   });
   // Sync LearningMemory
   const mem = await LearningMemory.findOrCreate(userId);
@@ -284,10 +316,18 @@ async function buildCompactContext(userId, session, extraQuestion) {
   const topic = await Topic.findById(session.topic).lean();
   const stage = await Stage.findById(session.stage).lean();
   const path = await LearningPath.findById(session.learningPath).lean();
-  // Recent conversation
+  // Recent conversation — prefer this session's linked Conversation so the
+  // teacher sees its own history, not an unrelated recent chat.
   let recent = [];
   try {
-    const convo = await Conversation.findOne({ user: userId }).sort({ updatedAt: -1 }).lean();
+    let convo = null;
+    if (session.conversationId) {
+      convo = await Conversation.findById(session.conversationId).lean();
+    }
+    if (!convo) {
+      // NOTE: the Conversation schema field is `userId` (not `user`).
+      convo = await Conversation.findOne({ userId }).sort({ updatedAt: -1 }).lean();
+    }
     if (convo?.messages?.length) recent = convo.messages.slice(-6).map((m) => ({ role: m.role, content: (m.content || "").slice(0, 300) }));
   } catch {}
   const strengths = (mem?.learningAssessments?.find((a) => a.learningPath?.toString() === session.learningPath.toString())?.strengths || []).slice(0, 3);
@@ -468,18 +508,27 @@ async function processMessage(userId, sessionId, studentMessage) {
     await mem2.save();
   }
 
-  // Also append to Conversation for continuity (reuse existing system, but lightweight)
+  // Also append to the linked Conversation for history continuity
+  let conversationId = session.conversationId || null;
   try {
-    const Conversation = require("../models/Conversation");
-    let convo = await Conversation.findOne({ userId }).sort({ updatedAt: -1 });
-    if (!convo) {
-      convo = await Conversation.create({ userId, title: `Teaching: ${topic.title}`, messages: [] });
+    if (!conversationId) {
+      await linkConversationToSession(session, userId, topic.title);
+      conversationId = session.conversationId;
+      await session.save();
     }
-    convo.messages.push({ role: "user", content: trimmed, inputMode: "text", modality: "text" });
-    convo.messages.push({ role: "assistant", content: replyText, modality: "text" });
-    if (convo.messages.length > 200) convo.messages = convo.messages.slice(-200);
-    await convo.save();
-  } catch {}
+    const convo = await Conversation.findById(conversationId);
+    if (convo) {
+      convo.messages.push({ role: "user", content: trimmed, inputMode: "text", modality: "text" });
+      convo.messages.push({ role: "assistant", content: replyText, modality: "text" });
+      const maxStored = Conversation.MAX_STORED_MESSAGES;
+      if (convo.messages.length > maxStored) convo.messages = convo.messages.slice(-maxStored);
+      await convo.save();
+    }
+  } catch (err) {
+    // The session state was already saved; surface the divergence instead of
+    // hiding it so a failed history write is visible in server logs.
+    console.error("Teaching history write failed (session state unaffected):", err.message);
+  }
 
   return {
     message: replyText,
@@ -487,12 +536,14 @@ async function processMessage(userId, sessionId, studentMessage) {
     evaluation,
     suggestedAction,
     topicStatus,
+    conversationId,
     session: {
       id: session._id,
       teachingState: session.teachingState,
       status: session.status,
       interactionCount: session.interactionCount,
       checksPassed: session.checksPassed,
+      conversationId: session.conversationId || null,
     },
   };
 }

@@ -21,6 +21,9 @@ const {
 } = require("../services/ai/contextBuilder");
 
 const MAX_MESSAGE_LENGTH = 4000;
+// Number of recent messages sent to the AI as context. Intentionally smaller
+// than Conversation.MAX_STORED_MESSAGES (the storage/retrieval cap) — this is
+// the prompt window, not the history limit.
 const HISTORY_WINDOW = 12;
 
 // Remove a conversation row that was just created but never received any
@@ -62,33 +65,43 @@ async function chat(req, res) {
     message = message.trim().slice(0, MAX_MESSAGE_LENGTH);
     if (!["voice", "text"].includes(inputMode)) inputMode = "text";
 
+    // Practice/quiz requests are stateless: they must never create or touch a
+    // Conversation, otherwise question/evaluation shells pollute the user's
+    // chat history and can even be picked up as the "latest" conversation.
+    const isPractice =
+      practiceMode === "generate" || practiceMode === "evaluate";
+
     let conversation = null;
-    if (conversationId && mongoose.Types.ObjectId.isValid(conversationId)) {
-      conversation = await Conversation.findOne({
-        _id: conversationId,
-        userId,
-      });
-    }
-
     let wasNewConversation = false;
-    if (!conversation) {
-      conversation = await Conversation.create({
-        userId,
-        language,
-        level,
-        teachingMode,
-        title: Conversation.generateTitle(message),
-      });
-      wasNewConversation = true;
-    } else {
-      conversation.language = language || conversation.language;
-      conversation.level = level || conversation.level;
-      conversation.teachingMode = teachingMode || conversation.teachingMode;
+    if (!isPractice) {
+      if (conversationId && mongoose.Types.ObjectId.isValid(conversationId)) {
+        conversation = await Conversation.findOne({
+          _id: conversationId,
+          userId,
+        });
+      }
+
+      if (!conversation) {
+        conversation = await Conversation.create({
+          userId,
+          language,
+          level,
+          teachingMode,
+          title: Conversation.generateTitle(message),
+        });
+        wasNewConversation = true;
+      } else {
+        conversation.language = language || conversation.language;
+        conversation.level = level || conversation.level;
+        conversation.teachingMode = teachingMode || conversation.teachingMode;
+      }
     }
 
-    const history = conversation.messages
-      .slice(-HISTORY_WINDOW)
-      .map((m) => ({ role: m.role, content: m.content }));
+    const history = conversation
+      ? conversation.messages
+          .slice(-HISTORY_WINDOW)
+          .map((m) => ({ role: m.role, content: m.content }))
+      : [];
 
     // Load learner profile and build context for personalized responses.
     const learnerProfile = await LearnerProfile.findOrCreate(userId);
@@ -164,13 +177,12 @@ async function chat(req, res) {
           message: question.question || question,
           code: null,
           responseMode: "text",
-          conversationId: conversation?._id || null,
+          conversationId: null,
           language,
           practice: { action: "question", question },
         });
       } catch (err) {
         console.error("Practice generate error:", err.message);
-        await discardIfEmpty(conversation, wasNewConversation);
         return res
           .status(502)
           .json({ message: "Failed to generate question. Please try again." });
@@ -194,13 +206,12 @@ async function chat(req, res) {
           message: evaluation.feedback || "Evaluation complete.",
           code: null,
           responseMode: "text",
-          conversationId: conversation?._id || null,
+          conversationId: null,
           language,
           practice: { action: "evaluation", evaluation },
         });
       } catch (err) {
         console.error("Practice evaluate error:", err.message);
-        await discardIfEmpty(conversation, wasNewConversation);
         return res
           .status(502)
           .json({ message: "Failed to evaluate answer. Please try again." });
@@ -294,8 +305,9 @@ async function chat(req, res) {
     });
 
     // Hard cap stored history per conversation to control document size.
-    if (conversation.messages.length > 200) {
-      conversation.messages = conversation.messages.slice(-200);
+    const maxStored = Conversation.MAX_STORED_MESSAGES;
+    if (conversation.messages.length > maxStored) {
+      conversation.messages = conversation.messages.slice(-maxStored);
     }
 
     await conversation.save();
@@ -396,9 +408,7 @@ async function chat(req, res) {
  */
 async function getConversation(req, res) {
   try {
-    const conversation = await Conversation.findLatestForUser(
-      req.user.id,
-    ).limit(1);
+    const conversation = await Conversation.findLatestForUser(req.user.id);
     if (!conversation) {
       return res.json({ conversationId: null, messages: [] });
     }
@@ -407,7 +417,8 @@ async function getConversation(req, res) {
       language: conversation.language,
       level: conversation.level,
       teachingMode: conversation.teachingMode,
-      messages: conversation.messages.slice(-50),
+      // Same window as GET /api/conversations/:id so both endpoints agree.
+      messages: conversation.messages.slice(-Conversation.MAX_STORED_MESSAGES),
     });
   } catch (error) {
     console.error("getConversation error:", error.message);

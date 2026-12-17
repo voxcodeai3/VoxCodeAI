@@ -24,17 +24,66 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
 
   useEffect(scrollToBottom, [messages, scrollToBottom]);
 
+  // Load conversation history when the teaching session's linked Conversation
+  // becomes available, and show a welcome message only when there is no prior
+  // history to resume from. Depends on conversationId (not the whole session
+  // object) so state updates during a lesson don't re-trigger the fetch.
+  const conversationId = session?.conversationId || null;
   useEffect(() => {
-    if (session && messages.length === 0) {
-      const topic = session.topic?.title || 'this topic';
-      const path = session.learningPath?.title || '';
-      setMessages([{
-        id: 'welcome',
-        role: 'assistant',
-        content: `Welcome! We're working on ${topic}${path ? ` in ${path}` : ''}. I'm here to teach you step by step. Ask me anything or let's get started.`,
-      }]);
+    let cancelled = false;
+    async function init() {
+      if (!session) return;
+
+      // Try to load previous conversation history first. The api client's
+      // baseURL already includes /api, so the path must not repeat it.
+      if (conversationId) {
+        try {
+          const { data } = await api.get(`/conversations/${conversationId}`);
+          const serverMessages = data.messages || [];
+          if (!cancelled && serverMessages.length > 0) {
+            const loaded = serverMessages.map((m, i) => ({
+              id: `h-${i}-${m.at}-${m.role}`,
+              role: m.role,
+              content: m.content,
+              code: m.code || null,
+              timestamp: m.at ? new Date(m.at) : new Date(),
+              source: m.inputMode,
+            }));
+            // Resumed history must NOT be spoken aloud — mark it as read so
+            // the auto-speak effect only speaks genuinely new messages.
+            loaded.forEach((m) => spokenRef.current.add(m.id));
+            setMessages(loaded);
+            return; // history loaded — do not show welcome
+          }
+        } catch (err) {
+          console.error('Failed to load teaching history:', err.message);
+        }
+      }
+
+      // No history available — show the welcome message (unless we already
+      // have messages, e.g. the session just started and history is empty).
+      if (!cancelled) {
+        const topic = session.topic?.title || 'this topic';
+        const path = session.learningPath?.title || '';
+        setMessages((prev) =>
+          prev.length > 0
+            ? prev
+            : [
+                {
+                  id: 'welcome',
+                  role: 'assistant',
+                  content: `Welcome! We're working on ${topic}${path ? ` in ${path}` : ''}. I'm here to teach you step by step. Ask me anything or let's get started.`,
+                },
+              ],
+        );
+      }
     }
-  }, [session]);
+    init();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId, sessionId]);
 
   const { voiceEnabled, speakResponse } = voice;
   const speakIfEnabled = useCallback((text, messageId) => {

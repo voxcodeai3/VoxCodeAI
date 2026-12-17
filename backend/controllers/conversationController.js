@@ -74,7 +74,7 @@ async function getConversation(req, res) {
       language: conversation.language,
       level: conversation.level,
       teachingMode: conversation.teachingMode,
-      messages: conversation.messages.slice(-200),
+      messages: conversation.messages.slice(-Conversation.MAX_STORED_MESSAGES),
       createdAt: conversation.createdAt,
       updatedAt: conversation.updatedAt,
     });
