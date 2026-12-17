@@ -7,7 +7,11 @@ const baseURL = import.meta.env.DEV
 
 const api = axios.create({
   baseURL,
-  timeout: 30000, // 30 seconds timeout
+  // AI generation (teaching lessons, chat) can take a while — the backend's
+  // own AI timeout is 45s per model plus failover. The client must wait longer
+  // than the backend or it aborts first and shows a generic error instead of
+  // the real response/error.
+  timeout: 90000, // 90 seconds
 })
 
 api.interceptors.request.use((config) => {
