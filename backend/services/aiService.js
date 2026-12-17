@@ -222,6 +222,7 @@ async function generateResponse({
   teachingMode = "learn",
   learnerContext = "",
   codingContext = "",
+  systemPrompt: systemPromptOverride = "",
 }) {
   modelManager.init();
 
@@ -231,7 +232,7 @@ async function generateResponse({
     throw err;
   }
 
-  const systemPrompt = buildSystemPrompt({ language, level, teachingMode, learnerContext, codingContext });
+  const systemPrompt = systemPromptOverride || buildSystemPrompt({ language, level, teachingMode, learnerContext, codingContext });
   const trimmedHistory = history.slice(-MAX_HISTORY_MESSAGES);
   const attempted = new Set(); // prevent infinite failover loops
 
@@ -293,7 +294,12 @@ async function generateResponse({
         ? parsed.response_mode
         : heuristicModality(reply, code);
 
-      return { reply, code, responseMode };
+      return {
+        reply,
+        code,
+        responseMode,
+        parsed: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null,
+      };
     } catch (err) {
       const category = categorizeError(err);
       modelManager.recordFailure(model.id, category, err);

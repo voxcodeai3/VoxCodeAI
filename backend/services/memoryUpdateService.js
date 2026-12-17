@@ -521,6 +521,7 @@ async function getProgressSummary(userId, pathId) {
     total,
     percent: total ? Math.round((done / total) * 100) : 0,
     currentTopic: mem?.currentTopic || null,
+    completedTopics: completedIds,
     reviewCount: (await getReviewList(userId, pathId)).length,
   };
 }

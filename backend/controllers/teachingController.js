@@ -8,6 +8,12 @@ function isValidId(id) {
   return id && mongoose.Types.ObjectId.isValid(id);
 }
 
+// Session responses populate learningPath/topic/stage. getPosition() expects
+// raw ids, so unwrap populated documents before calling it.
+function idOf(value) {
+  return value && value._id ? value._id : value;
+}
+
 // POST /api/learning/teaching/session/start
 exports.startSession = async (req, res) => {
   try {
@@ -38,7 +44,7 @@ exports.startSession = async (req, res) => {
     // highlight without a second request.
     let position = null;
     try {
-      position = await getPosition(session.learningPath, session.topic);
+      position = await getPosition(idOf(session.learningPath), idOf(session.topic));
     } catch {}
     res.status(201).json({ session, position });
   } catch (err) {
@@ -62,7 +68,7 @@ exports.getCurrentSession = async (req, res) => {
     // Also return roadmap position for context
     let position = null;
     try {
-      position = await getPosition(session.learningPath, session.topic);
+      position = await getPosition(idOf(session.learningPath), idOf(session.topic));
     } catch {}
     res.json({ session, hasActive: true, position });
   } catch (err) {
@@ -84,7 +90,7 @@ exports.getSession = async (req, res) => {
     if (!session) return res.status(404).json({ message: "Session not found" });
     let position = null;
     try {
-      position = await getPosition(session.learningPath, session.topic);
+      position = await getPosition(idOf(session.learningPath), idOf(session.topic));
     } catch {}
     res.json({ session, position });
   } catch (err) {

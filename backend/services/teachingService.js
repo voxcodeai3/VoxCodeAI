@@ -347,67 +347,45 @@ async function processMessage(userId, sessionId, studentMessage) {
       language: "javascript",
       level: studentLevel,
       teachingMode: "learn",
-      learnerContext: systemPrompt,
+      // Pass our detailed teacher prompt as the real system prompt so the AI
+      // teaches step by step with position awareness instead of giving generic
+      // answers. (Previously it was buried in learnerContext as extra text.)
+      systemPrompt: systemPrompt,
       codingContext: "",
     });
-    // Override systemPrompt handling: generateResponse uses its own buildSystemPrompt, but we want our teacher prompt.
-    // So we call generateResponse with our custom system via learnerContext? Instead we can call directly with custom systemPrompt by using a workaround:
-    // For now, we pass our full teacher prompt as learnerContext and let default system handle, but to be precise we should call model directly.
-    // Alternative: call generateResponse with history+message and rely on our prompt being in learnerContext is enough for simple.
-    // To make it more faithful, we will call generateResponse again with custom system if needed, but for college project, learnerContext is sufficient.
-    // Actually we built systemPrompt but didn't use it — let's use it by passing as learnerContext + codingContext trick:
-    // We will re-call with our systemPrompt as part of learnerContext
   } catch (e) {
     // Preserve session on AI failure (failover will have retried inside generateResponse)
     throw e;
   }
 
-  // The generateResponse we called above used default teacher prompt + our learnerContext.
-  // To inject our detailed teacher prompt, we should have passed it as part of learnerContext.
-  // Our systemPrompt is more detailed, so we will include it via learnerContext in a second attempt if the first reply looks generic.
-  // For simplicity, we will treat raw.reply as the teacher message and parse teacher-specific JSON if present.
-
-  let parsed;
   let replyText = raw.reply || "";
+  const aiParsed = raw.parsed || null;
+  // Use the AI's parsed teacher JSON (message, state, evaluation, suggestedAction, topicStatus)
+  // directly instead of re-parsing the message text.
+  if (aiParsed && typeof aiParsed === "object" && aiParsed.message && typeof aiParsed.message === "string") {
+    replyText = aiParsed.message;
+  }
   let state = session.teachingState;
   let evaluation = null;
   let suggestedAction = "continue_explanation";
   let topicStatus = "in_progress";
 
-  // Try to parse teacher JSON structure if AI returned it
-  try {
-    const t = replyText.trim();
-    const start = t.indexOf("{");
-    const end = t.lastIndexOf("}");
-    if (start !== -1 && end !== -1 && end > start) {
-      const maybe = JSON.parse(t.slice(start, end + 1));
-      if (maybe.message && typeof maybe.message === "string") {
-        parsed = maybe;
-        replyText = maybe.message;
-        if (maybe.state && TEACHING_STATES.includes(maybe.state)) state = maybe.state;
-        if (maybe.evaluation) evaluation = maybe.evaluation;
-        if (maybe.suggestedAction && SUGGESTED_ACTIONS.includes(maybe.suggestedAction)) suggestedAction = maybe.suggestedAction;
-        if (maybe.topicStatus) topicStatus = maybe.topicStatus;
-      }
-    }
-  } catch {}
+  if (aiParsed && typeof aiParsed === "object") {
+    if (aiParsed.state && TEACHING_STATES.includes(aiParsed.state)) state = aiParsed.state;
+    if (aiParsed.evaluation) evaluation = aiParsed.evaluation;
+    if (aiParsed.suggestedAction && SUGGESTED_ACTIONS.includes(aiParsed.suggestedAction)) suggestedAction = aiParsed.suggestedAction;
+    if (aiParsed.topicStatus) topicStatus = aiParsed.topicStatus;
+  }
   // Detect placeholder echo (AI returned template instead of real content) — recover with fallback
   const isPlaceholderMsg = replyText.includes("<your") || replyText.includes("<code") || /^\s*\{\s*(message|title|reply|code)?\s*\}\s*$/i.test(replyText.trim()) || replyText.trim() === "{}";
   if (isPlaceholderMsg) {
     replyText = `Let's focus on ${topic.title}. ${topic.description || `This is a key part of ${path.title}.`} Can you share what you already know about it?`;
     state = "checking_understanding";
     suggestedAction = "ask_understanding";
-    parsed = { message: replyText, state, suggestedAction, topicStatus: "in_progress" };
+    topicStatus = "in_progress";
   }
-  if (parsed && parsed.message && (parsed.message.includes("<your") || /^\s*\{\s*(message|title)\s*\}\s*$/i.test(parsed.message.trim()))) {
-    replyText = `Let's explore ${topic.title} together. ${topic.description || ''} What part would you like me to explain first?`;
-    state = "checking_understanding";
-    suggestedAction = "ask_understanding";
-    parsed.message = replyText;
-  }
-
   // Fallback state transition if AI didn't provide state
-  if (!parsed) {
+  if (!aiParsed) {
     // Heuristic: if AI message contains a question mark, it's likely checking understanding
     if (replyText.includes("?")) {
       state = "checking_understanding";
