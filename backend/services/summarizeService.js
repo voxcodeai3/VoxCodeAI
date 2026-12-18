@@ -7,10 +7,12 @@
  * Never blocks the Main AI chat path — runs asynchronously, fire-and-forget.
  *
  * Configuration (from .env, never committed):
- *   SUMMARIZE_API_URL  — endpoint of the summarizing AI provider
- *   SUMMARIZE_API_KEY  — API key for that provider (fallback to model pool key)
- *   SUMMARIZE_MODEL    — model name to request (fallback to selected model)
- *   SUMMARIZE_ENABLED  — "true" to enable summarization
+ *   SUMMARIZE_ENABLED — "true" to enable summarization
+ *   SUMMARIZE_MODEL   — optional model-name override for the selected pool
+ *                       model (falls back to the pool model's own name)
+ *
+ * Reuses the shared AI_MODEL_1..5 pool for credentials and failover —
+ * no separate summarizer API URL/key variables exist.
  */
 
 const {
@@ -88,7 +90,9 @@ async function callSummarizeModel(model, prompt) {
   } else {
     baseUrl = model.baseUrl;
     if (!baseUrl) {
-      const err = new Error("SUMMARIZE_BASE_URL is required for the 'compatible' provider.");
+      const err = new Error(
+        "No base URL for the selected model — set AI_MODEL_x_BASE_URL for the 'compatible' provider."
+      );
       err.code = "AI_NOT_CONFIGURED";
       throw err;
     }
