@@ -143,11 +143,6 @@ export function AIProvider({ children }) {
 
   const pendingRetryRef = useRef(null);
   const syncingRef = useRef(false);
-  // Queue of summarization ranges waiting for the summarizer to free up (Requirement B).
-  // Each entry: { conversationId, start, end } — message indices to summarize.
-  const pendingSummaryRef = useRef([]);
-  // True while a flush is in flight, to avoid duplicate requests.
-  const flushingRef = useRef(false);
   // True once the user has sent a message this session. Prevents the
   // "no active conversation" effect below from wiping optimistic user
   // messages and error bubbles while no server conversation exists yet.
@@ -259,15 +254,6 @@ export function AIProvider({ children }) {
           setTimeout(() => { syncingRef.current = false; }, 500);
         }
 
-        // Requirement B: if summarizer is busy, queue on browser side for later flush.
-        if (data.summarizerBusy && data.pendingRange && data.conversationId) {
-          pendingSummaryRef.current.push({
-            conversationId: data.conversationId,
-            start: data.pendingRange.start,
-            end: data.pendingRange.end,
-          });
-        }
-
         if (finalMode !== 'text' && aiMessage.content && voice.support.tts) {
           voice.speakResponse(aiMessage.content, aiMessage.id);
         } else {
@@ -294,7 +280,7 @@ export function AIProvider({ children }) {
         setHasFailedAttempt(true);
       }
     },
-    [activeConversationId, preference, settings, voice, syncAfterChat, flushSummaryQueue],
+    [activeConversationId, preference, settings, voice, syncAfterChat],
   );
 
   const sendMessage = useCallback(
@@ -302,9 +288,6 @@ export function AIProvider({ children }) {
       const text = (rawText || '').trim();
       if (!text) return;
       if (isThinkingRef.current) return;
-
-      // Flush any pending summarization queue before sending a new message (Requirement B).
-      void flushSummaryQueue();
 
       voice.stopSpeaking();
       setMessages((prev) => [
@@ -322,7 +305,7 @@ export function AIProvider({ children }) {
       pendingRetryRef.current = null;
       runChat({ text, inputMode, overrides });
     },
-    [runChat, voice, flushSummaryQueue]
+    [runChat, voice],
   );
 
   /** Send a practice message (generate question or evaluate code) without adding to chat. */
@@ -364,45 +347,6 @@ export function AIProvider({ children }) {
 
   const sendRef = useRef(sendMessage);
   sendRef.current = sendMessage;
-
-  /**
-   * Flush the browser-side summarization queue (Requirement B).
-   * Sends pending message ranges to the backend when the summarizer is free.
-   */
-  const flushSummaryQueue = useCallback(async () => {
-    if (flushingRef.current) return;
-    const queue = pendingSummaryRef.current;
-    if (!queue.length) return;
-
-    flushingRef.current = true;
-    try {
-      // Process entries in order; stop if summarizer is still busy.
-      const remaining = [];
-      for (const entry of queue) {
-        try {
-          const { data } = await api.get(
-            `/conversations/${entry.conversationId}/summarizer-status`
-          );
-          if (data.status === "summarizing") {
-            // Still busy — keep this and all subsequent entries in queue.
-            remaining.push(entry, ...queue.slice(queue.indexOf(entry) + 1));
-            break;
-          }
-          // Summarizer is free — send this entry for summarization.
-          await api.post(
-            `/conversations/${entry.conversationId}/summarize-pending`,
-            { start: entry.start, end: entry.end }
-          );
-        } catch {
-          // Non-fatal — keep entry in queue for next attempt.
-          remaining.push(entry);
-        }
-      }
-      pendingSummaryRef.current = remaining;
-    } finally {
-      flushingRef.current = false;
-    }
-  }, []);
 
   useEffect(() => {
     voice.setFinalTranscriptHandler((spokenText) => {
@@ -506,7 +450,6 @@ export function AIProvider({ children }) {
       deleteAllConversations,
       triggerQuickAction,
       loadConversationMessages,
-      flushSummaryQueue,
     }),
     [
       messages,
@@ -530,7 +473,6 @@ export function AIProvider({ children }) {
       deleteAllConversations,
       triggerQuickAction,
       loadConversationMessages,
-      flushSummaryQueue,
     ],
   );
 

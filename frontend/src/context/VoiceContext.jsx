@@ -71,9 +71,6 @@ export function VoiceProvider({ children }) {
   const beepCtxRef = useRef(null);
   // Invalidates an in-flight chunked TTS chain when speech is interrupted.
   const speakTokenRef = useRef(0);
-  // Tracks the latest voiceEnabled so speakResponse can honor mid-speech muting.
-  const voiceEnabledRef = useRef(voiceEnabled);
-  voiceEnabledRef.current = voiceEnabled;
 
   // handler registered by AIContext — receives finalized voice transcripts
   const finalHandlerRef = useRef(null);
@@ -410,7 +407,7 @@ export function VoiceProvider({ children }) {
       };
 
       while (index < chunks.length) {
-        if (token !== speakTokenRef.current || !voiceEnabledRef.current) {
+        if (token !== speakTokenRef.current) {
           abandon(prefetch);
           return;
         }
@@ -473,7 +470,6 @@ export function VoiceProvider({ children }) {
   }, []);
 
   const toggleVoice = useCallback(() => {
-    const turningOff = voiceEnabled;
     setVoiceEnabled((prev) => {
       if (prev) {
         speakTokenRef.current += 1;
@@ -482,14 +478,7 @@ export function VoiceProvider({ children }) {
       }
       return !prev;
     });
-    if (turningOff) {
-      // Force UI out of speaking state immediately when muting — don't wait for
-      // a TTS onEnd callback that may not fire (e.g. the AI TTS path returns
-      // 'cancelled' instead of 'ended').
-      setInteractionState('idle');
-      setSpokenMessageId(null);
-    }
-  }, [voiceEnabled]);
+  }, []);
 
   // ── state transitions driven by AIContext ───────────────────────────────
   const setThinking = useCallback(() => setInteractionState('thinking'), []);
