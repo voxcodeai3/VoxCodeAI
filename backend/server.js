@@ -2,7 +2,9 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
+const jwt = require("jsonwebtoken");
 const PlatformSettings = require("./models/PlatformSettings");
+const User = require("./models/User");
 const authRoutes = require("./routes/authRoutes");
 const aiRoutes = require("./routes/aiRoutes");
 const conversationRoutes = require("./routes/conversationRoutes");
@@ -38,21 +40,47 @@ app.use(express.json());
 
 // Enforce platform-wide maintenance mode and AI teacher availability.
 // Admin/platform endpoints remain reachable so admins can restore service.
+//
+// Maintenance mode must NEVER lock out admins:
+//   - /auth/* stays reachable so admin sessions survive and admins can log in
+//   - any request carrying a valid admin/super_admin token bypasses maintenance
+//   - students (no admin token) get the 503 maintenance response
+async function isAdminRequest(req) {
+  const header = req.headers.authorization || "";
+  if (!header.startsWith("Bearer ")) return false;
+  try {
+    const decoded = jwt.verify(header.slice(7).trim(), process.env.JWT_SECRET);
+    const userId = decoded.userId || decoded.id;
+    if (!userId) return false;
+    const user = await User.findById(userId).select("role");
+    return !!user && (user.role === "admin" || user.role === "super_admin");
+  } catch {
+    return false;
+  }
+}
+
 app.use("/api", async (req, res, next) => {
   try {
     if (req.path === "/test" || req.path.startsWith("/admin") || req.path.startsWith("/platform")) {
+      return next();
+    }
+    // Auth endpoints must always work: without them an admin locked into
+    // maintenance mode could never log back in to turn it off.
+    if (req.path.startsWith("/auth")) {
       return next();
     }
     if (mongoose.connection.readyState !== 1) return next();
 
     const settings = await PlatformSettings.getSettings();
     if (settings.maintenanceMode) {
+      if (await isAdminRequest(req)) return next();
       return res.status(503).json({
         message: "The platform is currently under maintenance. Please try again later.",
         code: "MAINTENANCE_MODE",
       });
     }
     if (req.path.startsWith("/ai") && settings.aiTeacherEnabled === false) {
+      if (await isAdminRequest(req)) return next();
       return res.status(503).json({
         message: "AI teacher is currently disabled.",
         code: "AI_TEACHER_DISABLED",

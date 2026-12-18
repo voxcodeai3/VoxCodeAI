@@ -24,10 +24,17 @@ export function AuthProvider({ children }) {
         setAuth({ token, user: res.data.user })
         setLoading(false)
       })
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return
-        clearStoredAuth()
-        setAuth(null)
+        const status = err?.response?.status
+        // Only end the session on real auth failures (401/403). Other errors
+        // (maintenance 503, network, server down) must NOT log the user out —
+        // otherwise an admin gets locked out of the admin panel while
+        // maintenance mode is on.
+        if (status === 401 || status === 403) {
+          clearStoredAuth()
+          setAuth(null)
+        }
         setLoading(false)
       })
 
