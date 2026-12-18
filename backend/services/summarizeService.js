@@ -31,7 +31,11 @@ const {
 
 // Maximum characters to send to the summarizer per block (keeps cost/latency low).
 const MAX_BLOCK_CHARS = 12000;
-const REQUEST_TIMEOUT_MS = 30000;
+// Reasoning models (e.g. kimi-k3.1-pro, glm-5.3-flash) can take well over
+// 30s for a real 12k-char block. Summarization is fire-and-forget and never
+// blocks the Main AI, so a generous timeout is free — only the summary
+// itself arrives later.
+const REQUEST_TIMEOUT_MS = 120000; // 2 minutes
 
 /**
  * Check if the summarizer feature flag is enabled.
