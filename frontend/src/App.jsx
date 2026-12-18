@@ -2,7 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { VoiceProvider } from "./context/VoiceContext";
-import api from "./services/api";
+import api, { backendStatus, subscribeBackendStatus } from "./services/api";
 import { ConversationProvider } from "./context/ConversationContext";
 import { LearnerProfileProvider } from "./context/LearnerProfileContext";
 import { CodingWorkspaceProvider } from "./context/CodingWorkspaceContext";
@@ -39,6 +39,36 @@ function MaintenanceScreen() {
         <p className="text-white/50 text-sm leading-relaxed">
           VoxCode is temporarily unavailable for maintenance. Please try again
           later.
+        </p>
+      </div>
+    </div>
+  );
+}
+
+// Full-screen loading overlay shown ONLY while the backend is activating
+// after a cold start (Render free tier spin-up). Renders nothing otherwise,
+// so normal UI is completely unaffected.
+function BackendStartingOverlay() {
+  const [starting, setStarting] = useState(backendStatus.startingUp);
+
+  useEffect(() => {
+    return subscribeBackendStatus(() => setStarting(backendStatus.startingUp));
+  }, []);
+
+  if (!starting) return null;
+
+  return (
+    <div className="fixed inset-0 z-[9999] bg-[#010208] flex flex-col items-center justify-center gap-5 p-4">
+      <div className="h-14 w-14 rounded-2xl border border-cyan-400/25 bg-cyan-500/10 flex items-center justify-center">
+        <span className="animate-spin text-cyan-300 text-2xl">↻</span>
+      </div>
+      <div className="text-center">
+        <h2 className="text-white font-semibold text-lg mb-1">
+          Waking up the server…
+        </h2>
+        <p className="text-white/50 text-sm max-w-xs leading-relaxed">
+          VoxCode is starting after being idle. This usually takes a few
+          seconds.
         </p>
       </div>
     </div>
@@ -101,6 +131,7 @@ function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
+        <BackendStartingOverlay />
         <VoiceProvider>
           <ConversationProvider>
             <LearnerProfileProvider>
