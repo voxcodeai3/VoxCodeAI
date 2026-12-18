@@ -53,6 +53,12 @@ const conversationSchema = new mongoose.Schema(
     level: { type: String, default: "beginner", trim: true },
     teachingMode: { type: String, default: "learn", trim: true },
     messages: { type: [messageSchema], default: [] },
+    // Running compressed history produced by the summarizing AI.
+    summary: { type: String, default: "" },
+    // Message index up to which messages have been compressed into `summary`.
+    summarizedUpTo: { type: Number, default: 0 },
+    // Incremented each time the summarizer commits a new summary.
+    summaryVersion: { type: Number, default: 0 },
   },
   { timestamps: true, versionKey: false }
 );

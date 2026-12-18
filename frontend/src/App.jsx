@@ -2,7 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { useEffect, useState } from "react";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { VoiceProvider } from "./context/VoiceContext";
-import api from "./services/api";
+import api, { backendStatus } from "./services/api";
 import { ConversationProvider } from "./context/ConversationContext";
 import { LearnerProfileProvider } from "./context/LearnerProfileContext";
 import { CodingWorkspaceProvider } from "./context/CodingWorkspaceContext";
@@ -97,6 +97,32 @@ function HomeRedirect() {
   return <Navigate to={user ? "/voxcode" : "/login"} replace />;
 }
 
+function BackendStatusBanner() {
+  if (!backendStatus.startingUp) return null;
+  return (
+    <div
+      className="fixed top-0 left-0 right-0 z-[100] flex justify-center pt-4 sm:pt-6"
+    >
+      <div
+        className="max-w-sm w-full rounded-xl border border-amber-500/30 bg-amber-500/10 backdrop-blur-sm px-4 py-3 text-center sm:text-left shadow-xl"
+      >
+        <div className="flex items-start gap-2">
+          <div className="flex h-5 w-5 flex-col justify-center items-center text-amber-400 animate-pulse">
+            ⏳
+          </div>
+          <div className="flex-1 text-sm text-amber-100 leading-relaxed">
+            <p className="font-medium">Backend is starting up…</p>
+            <p className="text-xs text-amber-400/70 mt-1">
+              VoxCode's server is waking up. Please wait a few seconds, then
+              try again.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   return (
     <AuthProvider>
@@ -111,6 +137,7 @@ function App() {
                       <ProjectProvider>
                         <VersionProvider>
                           <CourseProvider>
+                            <BackendStatusBanner />
                             <Routes>
                                 <Route
                                   path="/signup"

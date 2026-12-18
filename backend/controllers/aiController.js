@@ -19,12 +19,26 @@ const {
   buildLearningContext,
   contextToPrompt,
 } = require("../services/ai/contextBuilder");
+const { isSummarizerConfigured, summarizeExchangeBlock } = require("../services/summarizeService");
 
 const MAX_MESSAGE_LENGTH = 4000;
 // Number of recent messages sent to the AI as context. Intentionally smaller
 // than Conversation.MAX_STORED_MESSAGES (the storage/retrieval cap) — this is
 // the prompt window, not the history limit.
 const HISTORY_WINDOW = 12;
+
+// Raw window size: last 2 exchanges = 4 verbatim messages sent to Main AI.
+const RAW_WINDOW_MESSAGES = 4;
+
+// Summarization trigger: every 10 exchanges = 20 messages since last summary.
+const SUMMARIZE_BLOCK_MESSAGES = 20;
+
+// In-memory summarizer state per conversation (never blocks Main AI).
+// Key: conversationId (string) → { status: 'idle'|'summarizing', pendingRange: {start, end} | null }
+const summaryStateMap = new Map();
+// Temp cache for on-demand history fetch (Requirement C — highest priority).
+// Key: conversationId (string) → { summary, version, acquiredAt }
+const summaryTempCache = new Map();
 
 // Remove a conversation row that was just created but never received any
 // messages (failed AI call). Otherwise empty shells pile up in history and
@@ -98,11 +112,20 @@ async function chat(req, res) {
       }
     }
 
-    const history = conversation
+    // Raw window: last 2 exchanges = 4 verbatim messages sent to Main AI.
+    const rawWindow = conversation
       ? conversation.messages
-          .slice(-HISTORY_WINDOW)
+          .slice(-RAW_WINDOW_MESSAGES)
           .map((m) => ({ role: m.role, content: m.content }))
       : [];
+
+    // Running summary (may be empty or stale — Main AI uses last saved version).
+    const runningSummary = conversation ? conversation.summary || "" : "";
+
+    // Inject summary into learnerContext so Main AI sees compressed earlier history.
+    const summaryContext = runningSummary
+      ? `\n\n--- Conversation Summary (earlier history) ---\n${runningSummary}`
+      : "";
 
     // Load learner profile and build context for personalized responses.
     const learnerProfile = await LearnerProfile.findOrCreate(userId);
@@ -157,7 +180,7 @@ async function chat(req, res) {
         e.message,
       );
     }
-    const learnerContext = [learnerContextBase, learningContext]
+    const learnerContext = [learnerContextBase, learningContext, summaryContext]
       .filter(Boolean)
       .join("\n\n--- Learning Context ---\n");
 
@@ -259,7 +282,7 @@ async function chat(req, res) {
     let result;
     try {
       result = await generateResponse({
-        history,
+        history: rawWindow,
         message,
         language: conversation.language,
         level: conversation.level,
@@ -292,6 +315,59 @@ async function chat(req, res) {
       });
     }
 
+    // ── Requirement C: On-demand specific history fetch (highest priority) ──
+    // If Main AI requests a specific earlier exchange via [FETCH: exchange N],
+    // defer the background summarizer, fetch that exchange, and let Main AI
+    // re-answer with the referenced context injected.
+    let fetchPerformed = false;
+    if (conversation && typeof result.reply === "string") {
+      const fetchMatch = result.reply.match(/\[FETCH:\s*exchange\s*(\d+)\]/i);
+      if (fetchMatch) {
+        const exchangeIndex = parseInt(fetchMatch[1], 10);
+        const msgIdx = exchangeIndex * 2; // each exchange = 2 messages
+        const fetched = conversation.messages.slice(msgIdx, msgIdx + 2);
+
+        if (fetched.length > 0) {
+          fetchPerformed = true;
+          const convoId = conversation._id.toString();
+
+          // Defer background summarizer while on-demand fetch is in progress.
+          summaryStateMap.set(convoId, { status: "summarizing", pendingRange: null });
+
+          // Store current summary in temp cache (Requirement C).
+          summaryTempCache.set(convoId, {
+            summary: conversation.summary || "",
+            version: conversation.summaryVersion || 0,
+            acquiredAt: Date.now(),
+          });
+
+          const fetchedText = fetched
+            .map((m) => `${m.role}: ${m.content}`)
+            .join("\n");
+
+          const followUp = await generateResponse({
+            history: [...rawWindow, { role: "user", content: message }],
+            message:
+              `Here is the requested earlier exchange (exchange ${exchangeIndex}):\n${fetchedText}\n\nContinue your answer to the student using this referenced context. Do not reference the fetch mechanism itself.`,
+            language: conversation.language,
+            level: conversation.level,
+            teachingMode: conversation.teachingMode,
+            learnerContext:
+              learnerContext +
+              `\n\n--- Referenced Exchange (exchange ${exchangeIndex}) ---\n${fetchedText}`,
+            codingContext: codingContextBlock,
+          });
+
+          result.reply = followUp.reply;
+          result.code = followUp.code ?? result.code;
+          result.responseMode = followUp.responseMode ?? result.responseMode;
+
+          // Clear temp cache after new summary would be applied.
+          summaryTempCache.delete(convoId);
+        }
+      }
+    }
+
     conversation.messages.push({
       role: "user",
       content: message,
@@ -312,6 +388,33 @@ async function chat(req, res) {
     }
 
     await conversation.save();
+
+    // ── Background summarization (Requirement 2 & 5) ─────────────────────
+    // Every 10 exchanges (20 messages) since last summary, trigger the
+    // summarizing AI asynchronously. Never blocks the Main AI response.
+    const convoId = conversation._id.toString();
+    const messagesSinceSummary =
+      conversation.messages.length - (conversation.summarizedUpTo || 0);
+    let summarizerBusy = false;
+    let pendingRange = null;
+
+    if (messagesSinceSummary >= SUMMARIZE_BLOCK_MESSAGES) {
+      const state = summaryStateMap.get(convoId);
+      if (state && state.status === "summarizing") {
+        // Summarizer is busy — queue on browser side (Requirement B).
+        summarizerBusy = true;
+        pendingRange = state.pendingRange || {
+          start: conversation.summarizedUpTo || 0,
+          end: conversation.messages.length,
+        };
+      } else {
+        // Start summarization in background — fire and forget, never await.
+        summaryStateMap.set(convoId, { status: "summarizing", pendingRange: null });
+        runSummarization(convoId, userId).catch(() => {
+          summaryStateMap.set(convoId, { status: "idle", pendingRange: null });
+        });
+      }
+    }
 
     // Track AI usage on the user document
     try {
@@ -394,6 +497,8 @@ async function chat(req, res) {
       responseMode: result.responseMode,
       conversationId: conversation._id,
       language: conversation.language,
+      summarizerBusy,
+      pendingRange,
     });
   } catch (error) {
     console.error("chat error:", error.message);
@@ -464,4 +569,181 @@ function getModelStatus(req, res) {
   }
 }
 
-module.exports = { chat, getConversation, clearConversation, getModelStatus };
+/**
+ * Background summarization — runs asynchronously, never blocks Main AI.
+ * Reads latest conversation from DB to avoid race conditions.
+ */
+async function runSummarization(convoId, userId) {
+  try {
+    const convo = await Conversation.findById(convoId);
+    if (!convo) {
+      summaryStateMap.set(convoId, { status: "idle", pendingRange: null });
+      return;
+    }
+
+    const startIdx = convo.summarizedUpTo || 0;
+    const endIdx = convo.messages.length;
+
+    // If cap trimming removed older messages, reset summarizedUpTo.
+    if (startIdx < convo.messages.length && endIdx - startIdx < SUMMARIZE_BLOCK_MESSAGES) {
+      // Not enough new messages yet — but don't reset unless we must.
+      if (endIdx - startIdx < SUMMARIZE_BLOCK_MESSAGES && startIdx > 0) {
+        // Cap may have trimmed; adjust summarizedUpTo to oldest available.
+        const adjustedStart = Math.max(0, convo.messages.length - SUMMARIZE_BLOCK_MESSAGES);
+        if (adjustedStart !== startIdx) {
+          await Conversation.findByIdAndUpdate(convoId, {
+            $set: { summarizedUpTo: adjustedStart },
+          });
+        }
+      }
+      summaryStateMap.set(convoId, { status: "idle", pendingRange: null });
+      return;
+    }
+
+    const block = convo.messages.slice(startIdx, endIdx);
+    const existingSummary = convo.summary || "";
+
+    const newSummary = await summarizeExchangeBlock(block, existingSummary);
+
+    const newVersion = (convo.summaryVersion || 0) + 1;
+
+    await Conversation.findByIdAndUpdate(convoId, {
+      $set: {
+        summary: newSummary,
+        summarizedUpTo: endIdx,
+        summaryVersion: newVersion,
+      },
+    });
+
+    // Clear temp cache so on-demand fetch picks up the new summary.
+    summaryTempCache.delete(convoId);
+
+    // Check for pending range queued while summarizer was busy.
+    const state = summaryStateMap.get(convoId);
+    if (state && state.pendingRange) {
+      const { start: pStart, end: pEnd } = state.pendingRange;
+      if (pEnd > (convo.summarizedUpTo || 0)) {
+        // Still work to do — re-trigger with the pending range.
+        summaryStateMap.set(convoId, { status: "summarizing", pendingRange: null });
+        await runSummarization(convoId, userId);
+        return;
+      }
+    }
+
+    summaryStateMap.set(convoId, { status: "idle", pendingRange: null });
+  } catch (error) {
+    console.error("Background summarization error:", error.message);
+    summaryStateMap.set(convoId, { status: "idle", pendingRange: null });
+  }
+}
+
+/**
+ * GET /api/conversations/:id/message?index=N
+ * On-demand fetch of a specific exchange (Requirement C).
+ * Returns the user+AI message pair at the given exchange index.
+ */
+async function getConversationMessage(req, res) {
+  try {
+    if (!req.params.id || !mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: "Invalid conversation id." });
+    }
+    const index = parseInt(req.query.index, 10);
+    if (isNaN(index) || index < 0) {
+      return res.status(400).json({ message: "Invalid message index." });
+    }
+
+    const conversation = await Conversation.findOne({
+      _id: req.params.id,
+      userId: req.user.id,
+    });
+    if (!conversation) {
+      return res.status(404).json({ message: "Conversation not found." });
+    }
+
+    const msgIdx = index * 2; // each exchange = 2 messages
+    const fetched = conversation.messages.slice(msgIdx, msgIdx + 2);
+
+    return res.json({
+      exchange: index,
+      messages: fetched.map((m) => ({
+        role: m.role,
+        content: m.content,
+        at: m.at,
+      })),
+      summary: conversation.summary || "",
+      summaryVersion: conversation.summaryVersion || 0,
+    });
+  } catch (error) {
+    console.error("getConversationMessage error:", error.message);
+    return res.status(500).json({ message: "Something went wrong on our side." });
+  }
+}
+
+/**
+ * POST /api/conversations/:id/summarize-pending
+ * Frontend flushes browser queue when summarizer is free (Requirement B).
+ */
+async function summarizePending(req, res) {
+  try {
+    if (!req.params.id || !mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ message: "Invalid conversation id." });
+    }
+
+    const convoId = req.params.id;
+    const state = summaryStateMap.get(convoId);
+
+    if (!state || state.status !== "summarizing") {
+      // Summarizer is free — mark as busy and start summarization.
+      summaryStateMap.set(convoId, { status: "summarizing", pendingRange: null });
+      const userId = req.user.id;
+      runSummarization(convoId, userId).catch(() => {
+        summaryStateMap.set(convoId, { status: "idle", pendingRange: null });
+      });
+      return res.json({ status: "started" });
+    }
+
+    // Still busy — accept the pending range for later processing.
+    const { start, end } = req.body || {};
+    if (start != null && end != null) {
+      summaryStateMap.set(convoId, {
+        status: "summarizing",
+        pendingRange: { start, end },
+      });
+    }
+    return res.json({ status: "queued" });
+  } catch (error) {
+    console.error("summarizePending error:", error.message);
+    return res.status(500).json({ message: "Something went wrong on our side." });
+  }
+}
+
+/**
+ * GET /api/conversations/:id/summarizer-status
+ * Frontend checks whether summarizer is busy before flushing queue.
+ */
+function getSummarizerStatus(req, res) {
+  try {
+    const convoId = req.params.id;
+    if (!convoId) {
+      return res.status(400).json({ message: "Missing conversation id." });
+    }
+    const state = summaryStateMap.get(convoId) || {
+      status: "idle",
+      pendingRange: null,
+    };
+    return res.json({ status: state.status, pendingRange: state.pendingRange });
+  } catch (error) {
+    console.error("getSummarizerStatus error:", error.message);
+    return res.status(500).json({ message: "Something went wrong on our side." });
+  }
+}
+
+module.exports = {
+  chat,
+  getConversation,
+  clearConversation,
+  getModelStatus,
+  getConversationMessage,
+  summarizePending,
+  getSummarizerStatus,
+};
