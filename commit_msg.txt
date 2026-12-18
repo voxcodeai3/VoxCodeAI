@@ -1,8 +1,1 @@
-feat: summarizer uses same model failover/sleep architecture as Main AI
-
-- backend/services/summarizeService.js: reuse shared modelManager singleton;
-  failover loop (select → call → release on success, recordFailure on error)
-  identical to generateResponse(); rate-limited models sleep with exponential
-  backoff capped at 1 hour; auth/config errors park the model; all-exhausted
-  returns existing summary (never blocks Main AI)
-- backend/controllers/aiController.js: remove unused isSummarizerConfigured import
+chore: remove temp commit_msg.txt
