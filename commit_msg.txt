@@ -1,19 +1,8 @@
-fix: handle Render cold start gracefully; add chat history summarization
+feat: summarizer uses same model failover/sleep architecture as Main AI
 
-Backend cold start (Render free tier):
-- frontend/src/services/api.js: detect HTML activation pages from Render
-  cold starts, auto-retry after 6s (up to 3x), export backendStatus
-- frontend/src/App.jsx: show friendly "Backend is starting up…" banner
-  instead of raw Render activation page or broken UI
-
-Chat history summarization (hierarchical context):
-- backend/models/Conversation.js: add summary, summarizedUpTo, summaryVersion
-- backend/services/summarizeService.js: NEW — separate summarizing AI service
-- backend/controllers/aiController.js: Main AI uses last 2 raw exchanges +
-  running summary; summarizer runs async every 10 exchanges (never blocks);
-  browser queue when summarizer busy; on-demand fetch priority with temp cache
-- backend/routes/aiRoutes.js: add /message, /summarize-pending, /summarizer-status
-- backend/.env.example: add SUMMARIZE_* variables
-- frontend/src/context/AIContext.jsx: browser-side summarization queue flush
-- frontend/src/context/VoiceContext.jsx: mid-speech mute fix (stop speaking
-  immediately on toggle, honor voiceEnabled between TTS chunks)
+- backend/services/summarizeService.js: reuse shared modelManager singleton;
+  failover loop (select → call → release on success, recordFailure on error)
+  identical to generateResponse(); rate-limited models sleep with exponential
+  backoff capped at 1 hour; auth/config errors park the model; all-exhausted
+  returns existing summary (never blocks Main AI)
+- backend/controllers/aiController.js: remove unused isSummarizerConfigured import

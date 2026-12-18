@@ -19,7 +19,7 @@ const {
   buildLearningContext,
   contextToPrompt,
 } = require("../services/ai/contextBuilder");
-const { isSummarizerConfigured, summarizeExchangeBlock } = require("../services/summarizeService");
+const { summarizeExchangeBlock } = require("../services/summarizeService");
 
 const MAX_MESSAGE_LENGTH = 4000;
 // Number of recent messages sent to the AI as context. Intentionally smaller
