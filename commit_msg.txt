@@ -1,4 +1,0 @@
-chore: revert frontend changes causing blank UI
-
-Revert api.js, App.jsx, AIContext.jsx, VoiceContext.jsx to pre-change state.
-Backend summarizer and cold-start logic remains unchanged (server-side only).
