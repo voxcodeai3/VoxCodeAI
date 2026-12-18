@@ -731,7 +731,15 @@ function getSummarizerStatus(req, res) {
       status: "idle",
       pendingRange: null,
     };
-    return res.json({ status: state.status, pendingRange: state.pendingRange });
+    // Also report the summarizer's own isolated model pool (no secrets).
+    const { summarizeModelManager } = require("../services/summarizeModelManager");
+    summarizeModelManager.init();
+    return res.json({
+      status: state.status,
+      pendingRange: state.pendingRange,
+      enabled: process.env.SUMMARIZE_ENABLED === "true",
+      models: summarizeModelManager.getStatus({ includeDetails: true }),
+    });
   } catch (error) {
     console.error("getSummarizerStatus error:", error.message);
     return res.status(500).json({ message: "Something went wrong on our side." });

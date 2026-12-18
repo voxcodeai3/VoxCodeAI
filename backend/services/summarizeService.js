@@ -1,50 +1,43 @@
 /**
  * VoxCode Summarizing AI service — compresses older chat history into a running
- * summary.
+ * summary using its OWN multi-model failover architecture (a copy of the
+ * Main AI's system, fully isolated).
  *
- * FULLY SEPARATE from the Main AI: uses its own dedicated endpoint, API key
- * and model (SUMMARIZE_API_URL / SUMMARIZE_API_KEY / SUMMARIZE_MODEL).
- * It never touches the AI_MODEL_1..20 pool, its credentials, or its
- * failover/sleep state — and the Main AI never uses the summarizer's key.
+ * The summarizer has its own pool (summarizeModelManager): own numbered
+ * env vars (SUMMARIZE_MODEL_N_*), own keys, own sleep/backoff state file.
+ * It never touches the AI_MODEL_* pool — and the Main AI never touches
+ * SUMMARIZE_* credentials. A model sleeping for the Main AI does not sleep
+ * for the summarizer, and vice versa.
  *
- * Runs asynchronously (fire-and-forget) from the chat path; on any failure
- * it returns the existing summary unchanged and never blocks the Main AI.
+ * Never blocks the Main AI chat path — runs asynchronously, fire-and-forget;
+ * on total failure it returns the existing summary unchanged.
  *
  * Configuration (from .env, never committed):
  *   SUMMARIZE_ENABLED  — "true" to enable summarization
- *   SUMMARIZE_API_URL  — OpenAI-compatible BASE url, e.g. https://api.openai.com/v1
- *                        (the service appends /chat/completions)
- *   SUMMARIZE_API_KEY  — dedicated API key for the summarizing provider
- *   SUMMARIZE_MODEL    — model name, e.g. gpt-4o-mini
+ *   SUMMARIZE_MODEL_N_PROVIDER / _NAME / _API_KEY / _BASE_URL / _PRIORITY
+ *                        (N = 1..20 — same slot layout as AI_MODEL_*)
+ *   Fallback when no numbered slots exist:
+ *   SUMMARIZE_API_URL, SUMMARIZE_API_KEY, SUMMARIZE_MODEL
  */
 
-const REQUEST_TIMEOUT_MS = 30000;
+const {
+  summarizeModelManager,
+} = require("./summarizeModelManager");
+const {
+  categorizeError,
+  isRetryable,
+  normalizeBaseUrl,
+} = require("./modelManager");
+
 // Maximum characters to send to the summarizer per block (keeps cost/latency low).
 const MAX_BLOCK_CHARS = 12000;
-// Transient failures (network, 5xx, timeout) get one quick retry.
-const MAX_ATTEMPTS = 2;
-
-function normalizeBaseUrl(url) {
-  return String(url || "").trim().replace(/\/+$/, "");
-}
+const REQUEST_TIMEOUT_MS = 30000;
 
 /**
  * Check if the summarizer feature flag is enabled.
  */
 function isSummarizerEnabled() {
   return process.env.SUMMARIZE_ENABLED === "true";
-}
-
-/**
- * Read the dedicated summarizer configuration. Returns null when incomplete.
- */
-function getSummarizerConfig() {
-  const baseUrl = normalizeBaseUrl(process.env.SUMMARIZE_API_URL);
-  const apiKey = (process.env.SUMMARIZE_API_KEY || "").trim();
-  const model = (process.env.SUMMARIZE_MODEL || "").trim();
-
-  if (!baseUrl || !apiKey || !model) return null;
-  return { baseUrl, apiKey, model };
 }
 
 /**
@@ -78,22 +71,44 @@ Instructions:
 }
 
 /**
- * Call the dedicated summarizer endpoint once (OpenAI-compatible).
+ * Call a single pool model once (OpenAI-compatible endpoint).
  * Returns the raw text content from the model's response.
  */
-async function callSummarizeModel(config, prompt) {
+async function callSummarizeModel(model, prompt) {
+  const provider = (model.provider || "").toLowerCase();
+
+  let baseUrl;
+  const extraHeaders = {};
+
+  if (provider === "openrouter") {
+    baseUrl = model.baseUrl || "https://openrouter.ai/api/v1";
+    extraHeaders["HTTP-Referer"] = process.env.FRONTEND_URL || "http://localhost:5173";
+  } else if (provider === "openai") {
+    baseUrl = model.baseUrl || "https://api.openai.com/v1";
+  } else {
+    baseUrl = model.baseUrl;
+    if (!baseUrl) {
+      const err = new Error(
+        "No base URL for the selected summarizer model — set SUMMARIZE_MODEL_x_BASE_URL."
+      );
+      err.code = "AI_NOT_CONFIGURED";
+      throw err;
+    }
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   try {
-    const res = await fetch(`${config.baseUrl}/chat/completions`, {
+    const res = await fetch(`${normalizeBaseUrl(baseUrl)}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${config.apiKey}`,
+        Authorization: `Bearer ${model.apiKey}`,
+        ...extraHeaders,
       },
       body: JSON.stringify({
-        model: config.model,
+        model: model.name,
         temperature: 0.3,
         max_tokens: 1200,
         messages: [
@@ -108,10 +123,6 @@ async function callSummarizeModel(config, prompt) {
       const body = await res.text().catch(() => "");
       const err = new Error(`Summarizer API error ${res.status}: ${body.slice(0, 300)}`);
       err.status = res.status;
-      // Auth / config errors are permanent — retrying is pointless.
-      if (res.status === 401 || res.status === 403 || res.status === 404) {
-        err.permanent = true;
-      }
       throw err;
     }
 
@@ -123,11 +134,13 @@ async function callSummarizeModel(config, prompt) {
 }
 
 /**
- * Send a block of exchanges + existing summary to the dedicated summarizing AI.
+ * Send a block of exchanges + existing summary to the summarizing AI with
+ * multi-model failover — the same loop as the Main AI's generateResponse(),
+ * but running against the summarizer's own isolated pool.
  *
  * @param {Array} messages — message objects (role, content, at) to summarize
  * @param {string} existingSummary — previously saved running summary (may be empty)
- * @returns {Promise<string>} — new combined summary, or existingSummary on failure
+ * @returns {Promise<string>} — new combined summary, or existingSummary on total failure
  */
 async function summarizeExchangeBlock(messages, existingSummary = "") {
   if (!isSummarizerEnabled()) {
@@ -135,32 +148,45 @@ async function summarizeExchangeBlock(messages, existingSummary = "") {
     return existingSummary;
   }
 
-  const config = getSummarizerConfig();
-  if (!config) {
+  summarizeModelManager.init();
+
+  if (summarizeModelManager.size === 0) {
     console.error(
-      "[Summarizer] SUMMARIZE_API_URL / SUMMARIZE_API_KEY / SUMMARIZE_MODEL not fully configured — skipping."
+      "[Summarizer] No summarizer models configured (SUMMARIZE_MODEL_N_* or SUMMARIZE_API_URL/KEY/MODEL) — skipping."
     );
     return existingSummary;
   }
 
   const prompt = buildSummarizePrompt(messages, existingSummary);
 
-  let lastError = null;
-  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+  // Failover loop — try each available model once per summarization.
+  for (let attempt = 0; attempt < summarizeModelManager.size; attempt++) {
+    const model = summarizeModelManager.select();
+
+    if (!model) break; // no more available models (all sleeping/parked)
+
     try {
-      const summary = await callSummarizeModel(config, prompt);
+      const summary = await callSummarizeModel(model, prompt);
+
+      // Success — release model back to the summarizer pool.
+      summarizeModelManager.release(model.id);
+
       const trimmed = summary.trim();
       return trimmed || existingSummary;
     } catch (err) {
-      lastError = err;
-      if (err.permanent || attempt === MAX_ATTEMPTS) break;
-      // Brief pause before the one retry (network hiccup / 5xx).
-      await new Promise((r) => setTimeout(r, 1500));
+      const category = categorizeError(err);
+      summarizeModelManager.recordFailure(model.id, category, err);
+
+      // With a single model, don't loop pointlessly — surface the result.
+      if (summarizeModelManager.size === 1) {
+        if (!isRetryable(category)) break;
+      }
+      // Otherwise keep trying the remaining summarizer models.
     }
   }
 
-  // Failure — keep the old summary so chat is never affected.
-  console.error(`[Summarizer] Failed: ${lastError?.message || "unknown error"}`);
+  // All models exhausted — return existing summary unchanged (never block).
+  console.error("[Summarizer] All summarizer models temporarily unavailable.");
   return existingSummary;
 }
 

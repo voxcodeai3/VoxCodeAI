@@ -6,3 +6,4 @@ dist/
 *.log
 .DS_Store
 model-state.json
+summarize-model-state.json
