@@ -38,18 +38,67 @@ function OrDivider() {
   )
 }
 
+/**
+ * Wait until the backend answers with real JSON instead of Render's
+ * "SERVICE WAKING UP" HTML page. Navigating to /auth/google while the
+ * service is asleep serves Render's raw wake-up page to the browser —
+ * this warm-up loop keeps that from ever happening.
+ */
+async function waitForBackend() {
+  const MAX_ATTEMPTS = 30 // ~60s total (Render cold start is usually 5-30s)
+  const DELAY_MS = 2000
+
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    try {
+      const res = await fetch(`${API_BASE}/test`, {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+      })
+      const text = await res.text()
+      const looksLikeHtml = /^\s*<(!doctype|html)/i.test(text)
+      if (res.ok && !looksLikeHtml) return true // backend is awake
+    } catch {
+      // Backend not reachable yet (cold socket / still starting) — keep trying.
+    }
+    await new Promise((resolve) => setTimeout(resolve, DELAY_MS))
+  }
+  return false
+}
+
 function GoogleAuthButton({ mode = 'student' }) {
   const [loading, setLoading] = useState(false)
 
-  const handleGoogle = () => {
+  const handleGoogle = async () => {
     if (loading) return
-    setLoading(true)
-    const query = mode === 'admin' ? '?mode=admin' : ''
-    window.location.href = `${API_BASE}/auth/google${query}`
+    setLoading(true) // shows the full-screen loading overlay
+    try {
+      await waitForBackend()
+    } finally {
+      // Navigate whether or not the ping succeeded — by now the service
+      // is almost certainly awake, so this goes straight to Google.
+      const query = mode === 'admin' ? '?mode=admin' : ''
+      window.location.href = `${API_BASE}/auth/google${query}`
+    }
   }
 
   return (
     <>
+      {loading && (
+        <div className="fixed inset-0 z-[9999] bg-[#010208] flex flex-col items-center justify-center gap-5 p-4">
+          <div className="h-14 w-14 rounded-2xl border border-cyan-400/25 bg-cyan-500/10 flex items-center justify-center">
+            <Loader2 className="h-7 w-7 animate-spin text-cyan-300" />
+          </div>
+          <div className="text-center">
+            <h2 className="text-white font-semibold text-lg mb-1">
+              Waking up the server…
+            </h2>
+            <p className="text-white/50 text-sm max-w-xs leading-relaxed">
+              VoxCode was idle, so it's starting up. Google sign-in will
+              continue automatically in a moment.
+            </p>
+          </div>
+        </div>
+      )}
       <OrDivider />
       <button
         type="button"
