@@ -75,6 +75,13 @@ async function hashString(str) {
   return bcrypt.hash(str, 10);
 }
 
+// Reject non-string values (e.g. NoSQL operator objects such as { $ne: null })
+// before they reach string methods, password hashing/comparison, or queries.
+function readString(value) {
+  if (value === undefined || value === null) return "";
+  return typeof value === "string" ? value : null;
+}
+
 const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:5173";
 
 function redirectToFrontend(res, { token, user, error, mode }) {
@@ -96,9 +103,16 @@ function redirectToFrontend(res, { token, user, error, mode }) {
 }
 
 async function register(req, res) {
-  const name = (req.body.name || "").trim();
-  const email = (req.body.email || "").trim().toLowerCase();
-  const password = req.body.password || "";
+  const body = req.body || {};
+  const rawName = readString(body.name);
+  const rawEmail = readString(body.email);
+  const rawPassword = readString(body.password);
+  if (rawName === null || rawEmail === null || rawPassword === null) {
+    return res.status(400).json({ message: "Invalid registration details." });
+  }
+  const name = rawName.trim();
+  const email = rawEmail.trim().toLowerCase();
+  const password = rawPassword;
 
   if (!name) {
     return res.status(400).json({ message: "Name is required" });
@@ -217,12 +231,18 @@ async function register(req, res) {
 }
 
 async function login(req, res) {
-  const email = (req.body.email || "").trim().toLowerCase();
-  const password = req.body.password || "";
+  const body = req.body || {};
+  const rawEmail = readString(body.email);
+  const rawPassword = readString(body.password);
+  if (rawEmail === null || rawPassword === null) {
+    return res.status(400).json({ message: "Email and password must be text." });
+  }
+  const email = rawEmail.trim().toLowerCase();
+  const password = rawPassword;
   const isAdminLogin =
-    req.body.isAdminLogin === true ||
-    req.body.loginType === "admin" ||
-    req.body.role === "admin";
+    body.isAdminLogin === true ||
+    body.loginType === "admin" ||
+    body.role === "admin";
 
   if (!email || !password) {
     return res.status(400).json({ message: "Email and password are required" });
@@ -303,8 +323,14 @@ async function login(req, res) {
 }
 
 async function verifyEmail(req, res) {
-  const email = (req.body.email || "").trim().toLowerCase();
-  const code = (req.body.code || "").trim();
+  const body = req.body || {};
+  const rawEmail = readString(body.email);
+  const rawCode = readString(body.code);
+  if (rawEmail === null || rawCode === null) {
+    return res.status(400).json({ message: "Email and code must be text." });
+  }
+  const email = rawEmail.trim().toLowerCase();
+  const code = rawCode.trim();
 
   if (!email || !code)
     return res.status(400).json({ message: "Email and code are required." });
@@ -427,7 +453,11 @@ async function verifyEmail(req, res) {
 }
 
 async function resendVerification(req, res) {
-  const email = (req.body.email || "").trim().toLowerCase();
+  const rawEmail = readString((req.body || {}).email);
+  if (rawEmail === null) {
+    return res.status(400).json({ message: "Email must be text." });
+  }
+  const email = rawEmail.trim().toLowerCase();
   if (!email) return res.status(400).json({ message: "Email is required." });
 
   try {
@@ -508,7 +538,11 @@ async function resendVerification(req, res) {
 }
 
 async function forgotPassword(req, res) {
-  const email = (req.body.email || "").trim().toLowerCase();
+  const rawEmail = readString((req.body || {}).email);
+  if (rawEmail === null) {
+    return res.status(400).json({ message: "Email must be text." });
+  }
+  const email = rawEmail.trim().toLowerCase();
   if (!email) return res.status(400).json({ message: "Email is required." });
 
   try {
@@ -552,9 +586,16 @@ async function forgotPassword(req, res) {
 }
 
 async function resetPassword(req, res) {
-  const email = (req.body.email || "").trim().toLowerCase();
-  const code = (req.body.code || "").trim();
-  const newPassword = req.body.newPassword || "";
+  const body = req.body || {};
+  const rawEmail = readString(body.email);
+  const rawCode = readString(body.code);
+  const rawNewPassword = readString(body.newPassword);
+  if (rawEmail === null || rawCode === null || rawNewPassword === null) {
+    return res.status(400).json({ message: "Email, code, and new password must be text." });
+  }
+  const email = rawEmail.trim().toLowerCase();
+  const code = rawCode.trim();
+  const newPassword = rawNewPassword;
 
   if (!email || !code || !newPassword)
     return res

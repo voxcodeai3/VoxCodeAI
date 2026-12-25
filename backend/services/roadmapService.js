@@ -4,6 +4,7 @@ const Stage = require("../models/Stage");
 const Topic = require("../models/Topic");
 const Technology = require("../models/Technology");
 const { Lesson } = require("../models/Course");
+const { isPathVisible } = require("../config/pathVisibility");
 
 /**
  * Build ordered roadmap for a LearningPath.
@@ -33,6 +34,13 @@ async function buildLearningRoadmap(pathId) {
     throw err;
   }
   if ((path.status && path.status !== "published") || path.active === false) {
+    const err = new Error("LearningPath is not available");
+    err.status = 404;
+    throw err;
+  }
+  // Paths outside the visibility allowlist must not be reachable through
+  // roadmap/navigation endpoints even when their id is known.
+  if (!isPathVisible(path.slug)) {
     const err = new Error("LearningPath is not available");
     err.status = 404;
     throw err;

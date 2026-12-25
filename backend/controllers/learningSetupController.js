@@ -13,6 +13,9 @@ exports.getStacks = async (req, res) => {
   try {
     const { goal } = req.query;
     if (!goal) return res.status(400).json({ message: "goal query param required" });
+    if (typeof goal !== "string") {
+      return res.status(400).json({ message: "Invalid goal query param" });
+    }
     const stacks = await curriculumService.getGoalStacks(goal);
     res.json(stacks);
   } catch (err) {
@@ -23,6 +26,9 @@ exports.getStacks = async (req, res) => {
 exports.getTechnologies = async (req, res) => {
   try {
     const { goal } = req.query;
+    if (goal !== undefined && typeof goal !== "string") {
+      return res.status(400).json({ message: "Invalid goal query param" });
+    }
     const techs = goal
       ? await curriculumService.getTechnologies(goal)
       : await require("../models/Technology").findAvailable();
@@ -59,7 +65,22 @@ exports.saveProfile = async (req, res) => {
       selectedGoal, selectedStack, selectedTechnologies,
       experienceLevel, learningGoals, preferredLearningStyle,
       weeklyGoalHours, preferredLanguages,
-    } = req.body;
+    } = req.body || {};
+
+    const isStringOrNull = (v) => v === null || typeof v === "string";
+    const isStringArray = (v) => Array.isArray(v) && v.every((x) => typeof x === "string");
+    const invalid = [];
+    if (selectedGoal !== undefined && !isStringOrNull(selectedGoal)) invalid.push("selectedGoal");
+    if (selectedStack !== undefined && !isStringOrNull(selectedStack)) invalid.push("selectedStack");
+    if (selectedTechnologies !== undefined && !isStringArray(selectedTechnologies)) invalid.push("selectedTechnologies");
+    if (experienceLevel !== undefined && !isStringOrNull(experienceLevel)) invalid.push("experienceLevel");
+    if (learningGoals !== undefined && !isStringArray(learningGoals)) invalid.push("learningGoals");
+    if (preferredLearningStyle !== undefined && !isStringOrNull(preferredLearningStyle)) invalid.push("preferredLearningStyle");
+    if (weeklyGoalHours !== undefined && weeklyGoalHours !== null && (typeof weeklyGoalHours !== "number" || !Number.isFinite(weeklyGoalHours))) invalid.push("weeklyGoalHours");
+    if (preferredLanguages !== undefined && !isStringArray(preferredLanguages)) invalid.push("preferredLanguages");
+    if (invalid.length > 0) {
+      return res.status(400).json({ message: `Invalid profile field: ${invalid[0]}` });
+    }
 
     const profile = await LearnerProfile.findOrCreate(userId);
 
@@ -84,11 +105,14 @@ exports.saveProfile = async (req, res) => {
 exports.startLearning = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { stackSlug } = req.body;
+    const { stackSlug } = req.body || {};
 
     const profile = await LearnerProfile.findOrCreate(userId);
     if (!profile.selectedGoal || !stackSlug) {
       return res.status(400).json({ message: "Complete onboarding first" });
+    }
+    if (typeof stackSlug !== "string" || !stackSlug.trim()) {
+      return res.status(400).json({ message: "Invalid stackSlug" });
     }
 
     const path = await curriculumService.createLearningPathFromStack(userId, stackSlug, profile.experienceLevel);

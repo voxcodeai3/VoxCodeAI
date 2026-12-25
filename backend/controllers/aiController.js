@@ -576,7 +576,7 @@ function getModelStatus(req, res) {
 async function runSummarization(convoId, userId) {
   try {
     const convo = await Conversation.findById(convoId);
-    if (!convo) {
+    if (!convo || (userId && String(convo.userId) !== String(userId))) {
       summaryStateMap.set(convoId, { status: "idle", pendingRange: null });
       return;
     }
@@ -690,6 +690,10 @@ async function summarizePending(req, res) {
     }
 
     const convoId = req.params.id;
+    const convo = await Conversation.findOne({ _id: convoId, userId: req.user.id }).select("_id").lean();
+    if (!convo) {
+      return res.status(404).json({ message: "Conversation not found." });
+    }
     const state = summaryStateMap.get(convoId);
 
     if (!state || state.status !== "summarizing") {
@@ -721,11 +725,16 @@ async function summarizePending(req, res) {
  * GET /api/conversations/:id/summarizer-status
  * Frontend checks whether summarizer is busy before flushing queue.
  */
-function getSummarizerStatus(req, res) {
+async function getSummarizerStatus(req, res) {
   try {
     const convoId = req.params.id;
-    if (!convoId) {
-      return res.status(400).json({ message: "Missing conversation id." });
+    if (!convoId || !mongoose.Types.ObjectId.isValid(convoId)) {
+      return res.status(400).json({ message: "Invalid conversation id." });
+    }
+    // Ownership check: status is only readable for the caller's own conversation.
+    const exists = await Conversation.exists({ _id: convoId, userId: req.user.id });
+    if (!exists) {
+      return res.status(404).json({ message: "Conversation not found." });
     }
     const state = summaryStateMap.get(convoId) || {
       status: "idle",

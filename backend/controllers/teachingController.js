@@ -49,7 +49,9 @@ exports.startSession = async (req, res) => {
     res.status(201).json({ session, position });
   } catch (err) {
     const status = err.status || 500;
-    if (status === 404 || status === 400) return res.status(status).json({ message: err.message });
+    if (status === 400 || status === 403 || status === 404) {
+      return res.status(status).json({ message: err.message });
+    }
     console.error("startSession error:", err);
     res.status(500).json({ message: "Failed to start teaching session" });
   }

@@ -107,6 +107,80 @@ Answer STRICTLY as minified JSON on a single line, with no markdown fences and n
 
 /* ── Response parsing ───────────────────────────────────────────────────── */
 
+function salvageWrapperJson(candidate) {
+  // Some models emit a stray closing brace after the reply string:
+  // {"reply":"..."},"code":null,"response_mode":"voice"}
+  const replyMatch = candidate.match(/^\s*\{\s*"reply"\s*:\s*("(?:\\.|[^"\\])*")/s);
+  if (!replyMatch) return null;
+
+  let reply;
+  try {
+    reply = JSON.parse(replyMatch[1]);
+  } catch {
+    return null;
+  }
+  if (typeof reply !== "string" || !reply.trim()) return null;
+
+  const rest = candidate.slice(replyMatch[0].length);
+  let code = null;
+  const codeMatch = rest.match(/"code"\s*:\s*("(?:\\.|[^"\\])*")/s);
+  if (codeMatch) {
+    try {
+      code = JSON.parse(codeMatch[1]);
+    } catch {}
+  }
+  const modeMatch = rest.match(/"response_mode"\s*:\s*"([^"]*)"/);
+
+  return {
+    reply,
+    code,
+    response_mode: modeMatch ? modeMatch[1] : null,
+  };
+}
+
+function parseWrapperText(candidate) {
+  try {
+    const parsed = JSON.parse(candidate);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {}
+  return salvageWrapperJson(candidate);
+}
+
+function unwrapNestedReply(parsed, depth = 0) {
+  if (
+    depth >= 2 ||
+    !parsed ||
+    typeof parsed !== "object" ||
+    typeof parsed.reply !== "string"
+  ) {
+    return parsed;
+  }
+  const innerText = parsed.reply
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/```\s*$/i, "");
+  if (!/^\{\s*"reply"\s*:/.test(innerText) || !/"response_mode"\s*:/.test(innerText)) {
+    return parsed;
+  }
+  const start = innerText.indexOf("{");
+  const end = innerText.lastIndexOf("}");
+  if (start === -1 || end <= start) return parsed;
+
+  const inner = parseWrapperText(innerText.slice(start, end + 1));
+  if (!inner || typeof inner.reply !== "string" || !inner.reply.trim()) {
+    return parsed;
+  }
+  const merged = {
+    ...parsed,
+    reply: inner.reply,
+    code: parsed.code != null ? parsed.code : inner.code != null ? inner.code : null,
+    response_mode: parsed.response_mode || inner.response_mode || null,
+  };
+  return unwrapNestedReply(merged, depth + 1);
+}
+
 function extractJson(raw) {
   if (!raw) throw new Error("Empty AI response");
   let text = String(raw).trim();
@@ -116,11 +190,10 @@ function extractJson(raw) {
   if (start === -1 || end === -1 || end <= start) {
     return { reply: text, code: null, response_mode: null };
   }
-  try {
-    return JSON.parse(text.slice(start, end + 1));
-  } catch {
-    return { reply: text.slice(start, end + 1), code: null, response_mode: null };
-  }
+  const candidate = text.slice(start, end + 1);
+  const parsed = parseWrapperText(candidate);
+  if (parsed) return unwrapNestedReply(parsed);
+  return { reply: candidate, code: null, response_mode: null };
 }
 
 function heuristicModality(reply, code) {

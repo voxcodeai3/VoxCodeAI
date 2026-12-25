@@ -12,6 +12,9 @@ function hasValidId(id) {
 async function createConversation(req, res) {
   try {
     const { title } = req.body || {};
+    if (title !== undefined && title !== null && typeof title !== "string") {
+      return res.status(400).json({ message: "Title must be text." });
+    }
     const conversation = await Conversation.create({
       userId: req.user.id,
       title: title || "New Conversation",

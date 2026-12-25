@@ -77,12 +77,16 @@ router.get("/stats", requirePermission("viewUsers"), async (req, res) => {
 // Query params: page (default 1), limit (default 20), search, role, learning
 router.get("/users", requirePermission("viewUsers"), async (req, res) => {
   try {
+    const { search: rawSearch, role: rawRole, learning: rawLearning } = req.query;
+    if ([rawSearch, rawRole, rawLearning].some((v) => v !== undefined && typeof v !== "string")) {
+      return res.status(400).json({ message: "Invalid query parameter" });
+    }
     const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 20));
     const skip = (page - 1) * limit;
-    const search = (req.query.search || "").trim();
-    const roleFilter = req.query.role || "";
-    const learningFilter = req.query.learning || ""; // "yes" | "no" | ""
+    const search = (rawSearch || "").trim();
+    const roleFilter = rawRole || "";
+    const learningFilter = rawLearning || ""; // "yes" | "no" | ""
 
     // Build user query
     const userQuery = {};
@@ -441,7 +445,10 @@ router.patch("/users/:id/permissions", requirePermission("manageAdmins"), async 
 router.patch("/profile", async (req, res) => {
   try {
     const { name } = req.body || {};
-    const trimmed = (name || "").trim();
+    if (typeof name !== "string") {
+      return res.status(400).json({ message: "Name is required." });
+    }
+    const trimmed = name.trim();
     if (!trimmed) return res.status(400).json({ message: "Name is required." });
     if (trimmed.length < 2) return res.status(400).json({ message: "Name must be at least 2 characters." });
     if (trimmed.length > 50) return res.status(400).json({ message: "Name is too long." });
@@ -465,6 +472,9 @@ router.patch("/profile", async (req, res) => {
 router.patch("/password", async (req, res) => {
   try {
     const { currentPassword, newPassword, confirmPassword } = req.body || {};
+    if (typeof currentPassword !== "string" || typeof newPassword !== "string" || typeof confirmPassword !== "string") {
+      return res.status(400).json({ message: "Password fields must be text." });
+    }
     if (!currentPassword || !newPassword || !confirmPassword) {
       return res.status(400).json({ message: "Current password, new password and confirmation are required." });
     }
@@ -511,6 +521,9 @@ router.get("/settings", requirePermission("manageSettings"), async (req, res) =>
 // ─── PATCH /api/admin/settings ─────────────────────────────────────
 router.patch("/settings", requirePermission("manageSettings"), async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return res.status(400).json({ message: "No valid settings provided." });
+    }
     const allowed = ["allowRegistration", "maintenanceMode", "aiTeacherEnabled", "voiceAIEnabled", "defaultAIModel"];
     const updates = {};
     for (const k of allowed) {

@@ -27,6 +27,9 @@ exports.getCategories = async (req, res) => {
 exports.getTechnologies = async (req, res) => {
   try {
     const { type, category, active } = req.query;
+    if ([type, category, active].some((v) => v !== undefined && typeof v !== "string")) {
+      return res.status(400).json({ message: "Invalid query parameter" });
+    }
     const q = {};
     if (type) q.type = type;
     if (category) q.category = category;
@@ -51,6 +54,9 @@ exports.getTechnologyBySlug = async (req, res) => {
 exports.getPaths = async (req, res) => {
   try {
     const { category, technology, difficulty, active } = req.query;
+    if ([category, technology, difficulty, active].some((v) => v !== undefined && typeof v !== "string")) {
+      return res.status(400).json({ message: "Invalid query parameter" });
+    }
     const q = {};
     if (category) {
       if (!CATEGORY_SET.has(category)) return res.status(400).json({ message: "Invalid category" });

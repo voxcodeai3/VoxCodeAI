@@ -406,7 +406,11 @@ async function teachNextTopic(userId, sessionId) {
   const currentTopic = topics[idx];
   const hasPending = (session.pendingQuestions?.length || 0) > 0;
   const currentCompleted = currentTopic?.status === "completed";
-  if (currentTopic && (currentCompleted || hasPending)) {
+  // Also treat a topic as already taught when the session has left the initial
+  // "teaching" state (e.g. awaiting_answer) — the AI reply may contain no
+  // extractable question marks, which would otherwise pin Next to topic 0.
+  const alreadyTaught = session.teachingState && session.teachingState !== "teaching";
+  if (currentTopic && (currentCompleted || hasPending || alreadyTaught)) {
     if (!currentCompleted) currentTopic.status = "completed"; // advisory skip
     idx += 1;
     session.plan.currentTopicIndex = idx;
@@ -798,10 +802,18 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
   }
 
   // Resolve a starting topic index when an explicit topicId is provided.
+  // An explicit topicId that isn't in this path's published roadmap must be
+  // rejected — silently falling back to the first topic would teach the
+  // wrong lesson under the requested topic.
   let startIndex = 0;
   if (topicId && mongoose.Types.ObjectId.isValid(topicId)) {
     const idx = flatTopics.findIndex((t) => t.id.toString() === topicId.toString());
-    if (idx !== -1) startIndex = idx;
+    if (idx === -1) {
+      const e = new Error("Topic not found in this learning path");
+      e.status = 400;
+      throw e;
+    }
+    startIndex = idx;
   }
 
   const convo = await resolvePathConversation(userId, learningPathId, path.title);
