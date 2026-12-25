@@ -7,3 +7,4 @@ dist/
 .DS_Store
 model-state.json
 summarize-model-state.json
+ok.txt
