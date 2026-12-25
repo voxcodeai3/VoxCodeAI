@@ -42,7 +42,7 @@ const api = axios.create({
   // own AI timeout is 45s per model plus failover. The client must wait longer
   // than the backend or it aborts first and shows a generic error instead of
   // the real response/error.
-  timeout: 90000, // 90 seconds
+  timeout: 120000, // 120 seconds
 })
 
 api.interceptors.request.use((config) => {

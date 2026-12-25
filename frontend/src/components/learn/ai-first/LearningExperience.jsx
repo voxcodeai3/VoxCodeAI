@@ -127,18 +127,42 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
   const handleStateChange = useCallback((newState, sess) => {
     setTeachingState(newState);
     if (sess) {
-      setSession(prev => prev ? {
-        ...prev,
-        teachingState: newState,
-        interactionCount: sess.interactionCount,
-        checksPassed: sess.checksPassed,
-        // Backend links (or creates) the history Conversation lazily on the
-        // first message — keep it in sync so history resume works on reload.
-        conversationId: sess.conversationId || prev.conversationId,
-      } : prev);
+      setSession(prev => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          teachingState: newState,
+          interactionCount: sess.interactionCount ?? prev.interactionCount,
+          checksPassed: sess.checksPassed ?? prev.checksPassed,
+          // Backend links (or creates) the history Conversation lazily on the
+          // first message — keep it in sync so history resume works on reload.
+          conversationId: sess.conversationId || prev.conversationId,
+        };
+        // Session summaries carry the authoritative current topic index. Move
+        // the local plan forward so the roadmap/sidebar immediately mark the
+        // previous topic completed and the new one current after "Next".
+        const idx = typeof sess.currentTopicIndex === 'number' ? sess.currentTopicIndex : null;
+        if (idx !== null && Array.isArray(prev.plan?.topics)) {
+          next.plan = {
+            ...prev.plan,
+            currentTopicIndex: idx,
+            topics: prev.plan.topics.map((t, i) => ({
+              ...t,
+              status: i < idx ? 'completed' : i === idx ? 'current' : 'pending',
+            })),
+          };
+        }
+        return next;
+      });
       // Keep the header / roadmap highlight aligned with the taught topic.
       if (sess.currentTopicHeading) {
         setLastTopicInfo({ id: sess.currentTopicId, title: sess.currentTopicHeading });
+        if (sess.currentTopicId) {
+          setPosition(prev => prev ? {
+            ...prev,
+            current: { ...(prev.current || {}), id: sess.currentTopicId, title: sess.currentTopicHeading },
+          } : prev);
+        }
       }
     }
   }, []);
@@ -280,11 +304,41 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
     ? { id: lastTopicInfo.id, title: lastTopicInfo.title }
     : position?.current;
   const pathTitle = roadmap?.path?.title || 'Learning Path';
-  const completedIds = new Set((summary?.completedTopics || []).map(t => typeof t === 'string' ? t : t?._id));
-  const reviewIds = new Set(reviewItems.filter(r => r.topicId).map(r => r.topicId));
+  const completedIds = new Set(
+    (summary?.completedTopics || []).map(t => typeof t === 'string' ? t : t?._id).filter(Boolean),
+  );
+  // The active session plan is authoritative for topics already passed via
+  // "Next" — include them even if LearningMemory has not caught up yet, so a
+  // finished topic never shows as "Needs Review"/unfinished in the sidebar.
+  const planTopics = Array.isArray(session?.plan?.topics) ? session.plan.topics : [];
+  const planCurrentIdx = typeof session?.plan?.currentTopicIndex === 'number' ? session.plan.currentTopicIndex : -1;
+  planTopics.forEach((t, i) => {
+    const tid = t?.topicId || t?.id;
+    if (tid && (t.status === 'completed' || (planCurrentIdx >= 0 && i < planCurrentIdx))) {
+      completedIds.add(tid);
+    }
+  });
   // Entries recorded without a topicId (e.g. weakness names from an assessment
-  // run against an empty roadmap) can't be re-taught — don't list them.
-  const reviewList = reviewItems.filter(item => item.topicId);
+  // run against an empty roadmap) can't be re-taught, and a topic the plan
+  // already marks completed should not keep an old amber "Needs Review" flag.
+  const reviewList = reviewItems.filter(item => item.topicId && !completedIds.has(item.topicId));
+  const reviewIds = new Set(reviewList.map(item => item.topicId));
+  // Keep the progress summary honest when the plan is ahead of LearningMemory.
+  const roadmapTopics = roadmap?.flatTopics || [];
+  const completedInPath = roadmapTopics.length
+    ? roadmapTopics.filter(t => completedIds.has(t.id || t._id)).length
+    : completedIds.size;
+  const totalTopics = summary?.total || roadmapTopics.length || 0;
+  const effectiveSummary = summary
+    ? {
+        ...summary,
+        completed: Math.max(summary.completed || 0, completedInPath),
+        total: totalTopics || summary.total,
+        percent: totalTopics
+          ? Math.round((Math.max(summary.completed || 0, completedInPath) / totalTopics) * 100)
+          : summary.percent,
+      }
+    : null;
 
   return (
     <div className="min-h-[calc(100vh-4rem)]">
@@ -322,7 +376,7 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
 
             <Roadmap
               roadmap={roadmap}
-              summary={summary}
+              summary={effectiveSummary}
               currentTopicId={currentTopic?.id}
               completedTopicIds={completedIds}
               reviewTopicIds={reviewIds}

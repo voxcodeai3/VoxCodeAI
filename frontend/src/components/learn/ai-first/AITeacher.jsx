@@ -52,13 +52,7 @@ function extractAiMessage(raw) {
     }
   }
 
-  // Clean up: remove any remaining JSON wrapper artifacts
-  content = content
-    .replace(/^\{|}$/g, '')
-    .replace(/^\[|\]$/g, '')
-    .trim();
-
-  return content;
+  return content.trim();
 }
 
 export default function AITeacher({ sessionId, session, onStateChange, onMessage }) {
@@ -128,7 +122,12 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
   // questions. Also used to auto-start the first topic on a fresh session.
   const handleNext = useCallback(async () => {
     if (!sessionId || sendingRef.current) return;
+    const previousState = session?.teachingState || 'teaching';
     setSending(true);
+    // Clicking Next starts a fresh lesson: move the progress bar back to
+    // Teaching immediately instead of leaving it stuck on Quiz while the AI
+    // generates the new lesson. Restored if the request fails.
+    onStateChange?.('teaching', session);
     try {
       const { data } = await api.post(`/learning/teaching/session/${sessionId}/next`);
       setMessages(prev => [...prev, {
@@ -139,6 +138,7 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
       }]);
       onStateChange?.(data.state, data.session);
     } catch (err) {
+      onStateChange?.(previousState, session);
       const errMsg = err?.response?.data?.message || 'Could not start the lesson. Please try again.';
       setMessages(prev => [...prev, {
         id: `err-${Date.now()}`,
@@ -149,7 +149,7 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
     } finally {
       setSending(false);
     }
-  }, [sessionId, onStateChange]);
+  }, [sessionId, session, onStateChange]);
 
   // Stable ref so the history effect can trigger auto-start without re-running.
   const handleNextRef = useRef(handleNext);
@@ -201,6 +201,18 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
             // the auto-speak effect only speaks genuinely new messages.
             loaded.forEach((m) => spokenRef.current.add(m.id));
             setMessages(loaded);
+            // A brand-new session (e.g. the next topic started after a quiz)
+            // shares the path's conversation history, so the history is not
+            // empty. Still auto-start its lesson when nothing has been taught
+            // for this session yet (interactionCount 0).
+            const isFreshTopicSession =
+              (session.interactionCount || 0) === 0 &&
+              (session.teachingState || 'teaching') === 'teaching' &&
+              !(session.pendingQuestions?.length);
+            if (isFreshTopicSession && autoStartedRef.current !== sessionId) {
+              autoStartedRef.current = sessionId;
+              handleNextRef.current();
+            }
             return; // history loaded — do not show welcome
           }
         } catch (err) {

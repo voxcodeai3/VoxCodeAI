@@ -407,11 +407,22 @@ function cleanAiReply(text) {
     }
   }
 
-  // Strip any remaining JSON wrapper artifacts
-  return content
-    .replace(/^\{|\}$/g, '')
-    .replace(/^\[|\]$/g, '')
-    .trim();
+  content = content.trim();
+
+  // Some models wrap the whole markdown lesson in a ```markdown fence. That
+  // makes the UI render the entire reply as one raw code block (headings and
+  // bold shown literally), so unwrap whole-reply markdown fences.
+  const fenceMatch = content.match(/^```(?:markdown|md|text|plaintext)?[ \t]*\r?\n/i);
+  if (fenceMatch) {
+    const body = content.slice(fenceMatch[0].length);
+    const label = fenceMatch[0].toLowerCase();
+    const hasMarkdown = /^(?:#{1,6}\s|\s*[-*+]\s|\s*\d+[.)]\s|\*\*[^*]+\*\*|>\s|---)/m.test(body);
+    if (label.includes("markdown") || label.includes("text") || hasMarkdown) {
+      content = body.replace(/\r?\n?```[ \t]*$/, "").trim();
+    }
+  }
+
+  return content;
 }
 
 // ─── New teaching flow (teach → answer → scoped Q&A) ────────────────────────
@@ -432,6 +443,65 @@ async function getSessionWithPlan(userId, sessionId) {
     throw e;
   }
   return session;
+}
+
+/**
+ * Record plan-completed topics in LearningMemory and clear stale review flags
+ * for them. The roadmap reads `completedTopics` + `getReviewList`; without
+ * this, a topic passed via "Next" stayed uncompleted and kept its old amber
+ * "Needs Review" icon even though the session plan marked it completed.
+ */
+function applyCompletedTopicsToMemory(mem, topicIds) {
+  if (!mem) return;
+  const ids = (topicIds || []).filter(Boolean);
+  if (!ids.length) return;
+  const completed = new Set(ids.map((id) => String(id)));
+  const existing = new Set((mem.completedTopics || []).map((id) => String(id)));
+  for (const id of ids) {
+    if (!existing.has(String(id))) {
+      mem.completedTopics = [...(mem.completedTopics || []), id];
+      existing.add(String(id));
+    }
+  }
+  if (Array.isArray(mem.topicsNeedingReview)) {
+    mem.topicsNeedingReview = mem.topicsNeedingReview.filter(
+      (id) => !completed.has(String(id)),
+    );
+  }
+  if (Array.isArray(mem.weakTopicsDetailed)) {
+    const now = new Date();
+    for (const w of mem.weakTopicsDetailed) {
+      if (w?.topicId && completed.has(String(w.topicId))) {
+        w.lastReviewedAt = w.lastReviewedAt || now;
+        w.severity = "low";
+      }
+    }
+  }
+}
+
+/**
+ * Keep LearningMemory.completedTopics in sync with the session plan when a
+ * topic is passed via "Next". Without this, the roadmap reads memory and keeps
+ * showing already-advanced topics as unfinished / needs-review even though the
+ * session plan says they are completed.
+ */
+async function markPlanTopicsCompletedInMemory(userId, session, beforeIndex, nextTopic) {
+  try {
+    const topics = session.plan?.topics || [];
+    const completedIds = topics
+      .slice(0, Math.max(0, beforeIndex))
+      .map((t) => t.topicId)
+      .filter(Boolean);
+    if (!completedIds.length && !nextTopic) return;
+    const mem = await LearningMemory.findOrCreate(userId);
+    applyCompletedTopicsToMemory(mem, completedIds);
+    if (nextTopic?.topicId) mem.currentTopic = nextTopic.topicId;
+    if (nextTopic?.stageId) mem.currentStage = nextTopic.stageId;
+    mem.lastActivity = new Date();
+    await mem.save();
+  } catch (err) {
+    console.error("markPlanTopicsCompletedInMemory failed:", err.message);
+  }
 }
 
 async function updateMemoryAfterTurn(userId, session, teachingState) {
@@ -475,6 +545,23 @@ async function syncActivePathMemory(userId, session) {
       learningPath: pathId,
       name: path?.title || mem.activeLearningGoal?.name || "",
     };
+    // Reconcile progress for sessions created before plan-completion was
+    // synced to memory: anything before the current plan index is completed.
+    const planTopics = Array.isArray(session.plan?.topics) ? session.plan.topics : [];
+    const currentIdx =
+      typeof session.plan?.currentTopicIndex === "number"
+        ? session.plan.currentTopicIndex
+        : -1;
+    const planCompletedIds = planTopics
+      .filter(
+        (t, i) =>
+          t?.topicId &&
+          (t.status === "completed" || (currentIdx >= 0 && i < currentIdx)),
+      )
+      .map((t) => t.topicId);
+    if (planCompletedIds.length) {
+      applyCompletedTopicsToMemory(mem, planCompletedIds);
+    }
     if (stageId) mem.currentStage = stageId;
     if (topicId) mem.currentTopic = topicId;
     mem.learningSession = {
@@ -562,7 +649,9 @@ async function teachNextTopic(userId, sessionId) {
     session.plan.currentTopicIndex = targetIdx;
     session.teachingState = "completed";
     session.lastActivity = new Date();
+    topics.forEach((t) => { t.status = "completed"; });
     await session.save();
+    await markPlanTopicsCompletedInMemory(userId, session, topics.length, null);
     return {
       message: "You've completed every topic in this path! 🎉 Review a topic from the roadmap or pick a new path.",
       questions: [],
@@ -605,6 +694,9 @@ LESSON FORMAT (follow strictly):
       level: studentLevel,
       teachingMode: "learn",
       codingContext: "",
+      // A full lesson (definition + analogy + example + 3 questions) can hit
+      // the default 1600-token cap and get cut off mid-code/mid-question.
+      maxTokens: 3200,
     });
 
     const rawParsed = raw.parsed || {};
@@ -640,7 +732,9 @@ LESSON FORMAT (follow strictly):
       currentTopic.status = "completed";
     }
     session.plan.currentTopicIndex = targetIdx;
-    session.teachingState = "awaiting_answer";
+    // Starting a fresh lesson resets the progress bar to "Teaching" — it only
+    // moves to Understanding/Quiz once the student answers the new questions.
+    session.teachingState = "teaching";
     session.pendingQuestions = questions;
     session.lastActivity = new Date();
     session.interactionCount = (session.interactionCount || 0) + 1;
@@ -650,6 +744,7 @@ LESSON FORMAT (follow strictly):
     syncCurrentTopic(session);
     await session.save();
 
+    await markPlanTopicsCompletedInMemory(userId, session, targetIdx, current);
     await appendToConversation(convo, "assistant", replyText);
     await updateMemoryAfterTurn(userId, session, session.teachingState);
 

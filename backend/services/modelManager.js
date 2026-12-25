@@ -148,15 +148,21 @@ class ModelManager {
   }
 
   /**
-   * Select the highest-priority AVAILABLE model.
+   * Select the highest-priority usable model.
+   * Sleeping/unavailable models are skipped. IN_USE models stay selectable so
+   * concurrent requests (e.g. auto-start + a quick retry) do not fail with a
+   * false "all models unavailable" just because one call is in flight.
+   * `excludeIds` lets a failover loop pick the next distinct model instead of
+   * retrying the model that just failed.
    * Returns null when no model is available.
    */
-  select() {
+  select(excludeIds = null) {
     this._wakeExpiredModels();
 
     let best = null;
     for (const [, m] of this.models) {
-      if (m.status !== "AVAILABLE") continue;
+      if (m.status === "SLEEPING" || m.status === "UNAVAILABLE") continue;
+      if (excludeIds && typeof excludeIds.has === "function" && excludeIds.has(m.id)) continue;
       if (!best || m.priority < best.priority) best = m;
     }
 

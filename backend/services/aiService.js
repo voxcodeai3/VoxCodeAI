@@ -138,6 +138,47 @@ function salvageWrapperJson(candidate) {
   };
 }
 
+function salvageTruncatedReply(candidate) {
+  // A long lesson wrapped in {"reply":"..."} can hit max_tokens before the
+  // closing quote. Recover the readable lesson text instead of returning the
+  // raw JSON wrapper to the student.
+  const match = candidate.match(/^\s*\{\s*"reply"\s*:\s*"/);
+  if (!match) return null;
+  const start = match[0].length;
+  let i = start;
+  let escaped = false;
+  let closed = false;
+  for (; i < candidate.length; i++) {
+    const ch = candidate[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      closed = true;
+      break;
+    }
+  }
+  const rawString = candidate.slice(start, closed ? i : candidate.length);
+  let reply;
+  try {
+    reply = JSON.parse(`"${rawString}"`);
+  } catch {
+    reply = rawString
+      .replace(/\\n/g, "\n")
+      .replace(/\\r/g, "\r")
+      .replace(/\\t/g, "\t")
+      .replace(/\\"/g, '"')
+      .replace(/\\\\/g, "\\");
+  }
+  if (!reply || !reply.trim()) return null;
+  return { reply, code: null, response_mode: null };
+}
+
 function parseWrapperText(candidate) {
   try {
     const parsed = JSON.parse(candidate);
@@ -145,7 +186,23 @@ function parseWrapperText(candidate) {
       return parsed;
     }
   } catch {}
-  return salvageWrapperJson(candidate);
+  return salvageWrapperJson(candidate) || salvageTruncatedReply(candidate);
+}
+
+function stripOuterMarkdownFence(text) {
+  const value = String(text || "");
+  const match = value.match(/^```(?:markdown|md|text|plaintext)?[ \t]*\r?\n/i);
+  if (!match) return value;
+  const body = value.slice(match[0].length);
+  // Only unwrap when this is a whole-markdown wrapper (labelled markdown/text
+  // fence, or the body actually contains markdown structure). A plain code
+  // block (```js ...```) must stay a code block.
+  const hasMarkdown =
+    /^(?:#{1,6}\s|\s*[-*+]\s|\s*\d+[.)]\s|\*\*[^*]+\*\*|>\s|---)/m.test(body);
+  if (!match[0].toLowerCase().includes("markdown") && !match[0].toLowerCase().includes("text") && !hasMarkdown) {
+    return value;
+  }
+  return body.replace(/\r?\n?```[ \t]*$/, "").trim();
 }
 
 function unwrapNestedReply(parsed, depth = 0) {
@@ -201,10 +258,12 @@ function extractJson(raw) {
   }
   const end = text.lastIndexOf("}");
   if (end <= start) {
+    const parsed = parseWrapperText(text);
+    if (parsed) return unwrapNestedReply(parsed);
     return { reply: text, code: null, response_mode: null };
   }
   const candidate = text.slice(start, end + 1);
-  const parsed = parseWrapperText(candidate);
+  const parsed = parseWrapperText(candidate) || parseWrapperText(text);
   if (parsed) return unwrapNestedReply(parsed);
   // Not a valid JSON wrapper — preserve the full text instead of returning
   // only the brace range.
@@ -234,7 +293,7 @@ async function fetchWithTimeout(url, options) {
 
 /* ── Provider call dispatch (uses per-model credentials) ────────────────── */
 
-async function callModel(model, { systemPrompt, history, message }) {
+async function callModel(model, { systemPrompt, history, message, maxTokens }) {
   const provider = (model.provider || "").toLowerCase();
 
   // Everything goes through OpenAI-compatible endpoint.
@@ -261,6 +320,7 @@ async function callModel(model, { systemPrompt, history, message }) {
     systemPrompt,
     history,
     message,
+    maxTokens,
     extraHeaders,
   });
 }
@@ -269,9 +329,10 @@ async function callModel(model, { systemPrompt, history, message }) {
 
 async function callOpenAICompatible(
   model,
-  { baseUrl, systemPrompt, history, message, extraHeaders = {} }
+  { baseUrl, systemPrompt, history, message, maxTokens, extraHeaders = {} }
 ) {
   const modelName = model.name || DEFAULT_MODELS.compatible;
+  const tokenLimit = Number.isFinite(maxTokens) && maxTokens > 0 ? maxTokens : 1600;
   const res = await fetchWithTimeout(
     `${normalizeBaseUrl(baseUrl)}/chat/completions`,
     {
@@ -284,7 +345,7 @@ async function callOpenAICompatible(
       body: JSON.stringify({
         model: modelName,
         temperature: 0.7,
-        max_tokens: 1600,
+        max_tokens: tokenLimit,
         messages: [
           { role: "system", content: systemPrompt },
           ...history.map((m) => ({
@@ -325,6 +386,7 @@ async function generateResponse({
   learnerContext = "",
   codingContext = "",
   systemPrompt: systemPromptOverride = "",
+  maxTokens = 1600,
 }) {
   modelManager.init();
 
@@ -340,7 +402,7 @@ async function generateResponse({
 
   // Failover loop — try each available model once per request.
   for (let attempt = 0; attempt < modelManager.size; attempt++) {
-    const model = modelManager.select();
+    const model = modelManager.select(attempted);
 
     if (!model) break; // no more available models
 
@@ -351,6 +413,7 @@ async function generateResponse({
         systemPrompt,
         history: trimmedHistory,
         message,
+        maxTokens,
       });
 
       // Success — release model back to pool and parse the response.
@@ -387,6 +450,8 @@ async function generateResponse({
           throw Object.assign(new Error("Placeholder reply detected: " + JSON.stringify(reply).slice(0, 80)), { status: 502 });
         }
       }
+
+      reply = stripOuterMarkdownFence(reply);
 
       const code =
         typeof parsed.code === "string" && parsed.code.trim() ? parsed.code : null;
@@ -476,7 +541,7 @@ Vary the question - do not use generic or repeated patterns. Be specific and pra
   const attempted = new Set();
 
   for (let attempt = 0; attempt < modelManager.size; attempt++) {
-    const model = modelManager.select();
+    const model = modelManager.select(attempted);
     if (!model) break;
     attempted.add(model.id);
 
@@ -551,7 +616,7 @@ ${learnerContext ? `Learner: ${learnerContext}` : ""}`;
   const attempted = new Set();
 
   for (let attempt = 0; attempt < modelManager.size; attempt++) {
-    const model = modelManager.select();
+    const model = modelManager.select(attempted);
     if (!model) break;
     attempted.add(model.id);
 
