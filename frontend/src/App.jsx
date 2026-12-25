@@ -24,7 +24,6 @@ import LearningPaths from "./pages/LearningPaths";
 import LearningPathDetail from "./pages/LearningPathDetail";
 import Onboarding from "./pages/Onboarding";
 import OnboardingSetup from "./pages/OnboardingSetup";
-import HomePage from "./pages/HomePage";
 import Admin from "./pages/Admin";
 import MiniQuizPage from "./pages/MiniQuizPage";
 
@@ -169,11 +168,7 @@ function App() {
                                 />
                                 <Route
                                   path="/home"
-                                  element={
-                                    <ProtectedRoute>
-                                      <HomePage />
-                                    </ProtectedRoute>
-                                  }
+                                  element={<Navigate to="/learn" replace />}
                                 />
                                 <Route
                                   path="/setup"

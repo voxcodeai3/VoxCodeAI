@@ -9,7 +9,6 @@ import {
   BookOpen,
   Volume2,
   VolumeX,
-  LayoutDashboard,
 } from "lucide-react";
 import VoiceWeave from "../components/voice/VoiceWeave";
 import HorizontalWaveform from "../components/voice/HorizontalWaveform";
@@ -528,14 +527,6 @@ export default function VoxCode() {
           <BarChart3 className="h-3 w-3" />
           <span>PROGRESS</span>
         </button>
-        <button
-          type="button"
-          onClick={() => navigate("/home")}
-          className="flex items-center gap-1.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-[9px] text-white/30 hover:text-white/50 hover:border-white/[0.1] transition-all sm:gap-2 sm:rounded-xl sm:px-3 sm:py-2 sm:text-[10px]"
-        >
-          <LayoutDashboard className="h-3 w-3" />
-          <span>DASHBOARD</span>
-        </button>
       </div>
 
       <CodeWorkspace
@@ -552,7 +543,6 @@ export default function VoxCode() {
           { icon: BookOpen, label: "LEARN", onClick: () => navigate("/learn") },
           { icon: Code2, label: "CODE", onClick: () => setIsWorkspaceOpen(true) },
           { icon: BarChart3, label: "PROGRESS", onClick: () => navigate("/learning") },
-          { icon: LayoutDashboard, label: "DASHBOARD", onClick: () => navigate("/home") },
         ]}
       />
     </div>

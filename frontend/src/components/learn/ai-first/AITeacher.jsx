@@ -288,11 +288,22 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
   }, [sessionId, onStateChange, onMessage]);
 
   const handleKeyDown = (e) => {
+    // Enter sends the message; Shift+Enter inserts a newline in the textarea.
     if (e.key === 'Enter' && !e.shiftKey) {
+      if (e.nativeEvent?.isComposing) return;
       e.preventDefault();
       sendMessage(input);
     }
   };
+
+  // Auto-grow the multi-line composer up to a sensible max height, then
+  // scroll inside it. Reset when the input is cleared after sending.
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight || 0, 120)}px`;
+  }, [input]);
 
   const handleVoiceToggle = useCallback(() => {
     if (voice.isListening) {
@@ -450,13 +461,14 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
             </button>
           ) : null}
 
-          <input
+          <textarea
             ref={inputRef}
+            rows={1}
             value={input}
             onChange={e => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={voice.isListening ? 'Listening...' : 'Answer or ask about this topic...'}
-            className="flex-1 min-w-0 bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white placeholder-white/30 focus:outline-none focus:border-white/15 transition-colors"
+            placeholder={voice.isListening ? 'Listening...' : 'Answer or ask about this topic... (Shift+Enter for a new line)'}
+            className="flex-1 min-w-0 bg-white/[0.04] border border-white/[0.08] rounded-lg px-3 py-2 text-sm text-white placeholder-white/30 focus:outline-none focus:border-white/15 transition-colors resize-none leading-5 max-h-[120px] overflow-y-auto"
             disabled={sending || voice.isListening}
           />
 

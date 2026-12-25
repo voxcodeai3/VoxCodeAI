@@ -79,7 +79,7 @@ export default function LearningPathDetail() {
           onClick={() => navigate('/learn')}
           className="text-xs text-white/40 hover:text-white/60 mb-4 block"
         >
-          ← Back to Dashboard
+          ← Back to Learn
         </button>
 
         {/* Path Header */}
