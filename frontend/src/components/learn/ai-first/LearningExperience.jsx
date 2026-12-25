@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { Loader2, ArrowLeft, ArrowRight, BookOpen, Code2, CheckCircle2, RotateCcw, ChevronLeft } from 'lucide-react';
+import { Loader2, ArrowLeft, ArrowRight, BookOpen, Code2, CheckCircle2, RotateCcw, ChevronLeft, X } from 'lucide-react';
 import api from '../../../services/api';
 import learningApi from '../../../services/learningApi';
 import { getReview, getProgressSummary, getProgressionCheck, markReviewed } from '../../../services/progressApi';
@@ -28,6 +28,19 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
   const [quizError, setQuizError] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [topicError, setTopicError] = useState(null);
+
+  // Inline failure banners auto-dismiss after 15s (and can be closed by hand).
+  useEffect(() => {
+    if (!quizError) return;
+    const timer = setTimeout(() => setQuizError(null), 15000);
+    return () => clearTimeout(timer);
+  }, [quizError]);
+
+  useEffect(() => {
+    if (!topicError) return;
+    const timer = setTimeout(() => setTopicError(null), 15000);
+    return () => clearTimeout(timer);
+  }, [topicError]);
   // Latest topic the AI is teaching, kept in sync from session summaries so
   // the header / roadmap highlight never lag behind the lesson.
   const [lastTopicInfo, setLastTopicInfo] = useState(null);
@@ -143,7 +156,7 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
     } catch (err) {
       const msg = err?.response?.data?.message || 'Could not start the quiz. Please try again.';
       console.error('Start quiz failed:', msg);
-      setQuizError(msg);
+      setQuizError({ message: msg });
     }
   }, [sessionId, pathId]);
 
@@ -232,7 +245,7 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
       getProgressionCheck(pathId, topic.id).then(setProgression).catch(() => {});
     } catch (err) {
       console.error('Topic switch failed:', err?.response?.data?.message || err.message);
-      setTopicError(err?.response?.data?.message || 'Could not open this topic. Please try again.');
+      setTopicError({ message: err?.response?.data?.message || 'Could not open this topic. Please try again.' });
     }
   }, [pathId]);
 
@@ -319,8 +332,17 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
             />
 
             {topicError && (
-              <div className="mt-3 px-3 py-2 rounded-lg bg-rose-400/10 border border-rose-400/20 text-[11px] text-rose-300">
-                {topicError}
+              <div className="mt-3 px-3 py-2 rounded-lg bg-rose-400/10 border border-rose-400/20 text-[11px] text-rose-300 flex items-start justify-between gap-2">
+                <span>{topicError.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setTopicError(null)}
+                  aria-label="Dismiss error"
+                  title="Dismiss"
+                  className="shrink-0 -mr-1 -mt-1 p-1 rounded text-rose-300/70 hover:text-rose-100 hover:bg-rose-400/15 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
 
@@ -439,8 +461,17 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
                     )}
                   </div>
                   {quizError && (
-                    <div className="mt-2 px-2 py-1.5 rounded bg-rose-400/10 border border-rose-400/20 text-[11px] text-rose-300">
-                      {quizError}
+                    <div className="mt-2 px-2 py-1.5 rounded bg-rose-400/10 border border-rose-400/20 text-[11px] text-rose-300 flex items-center justify-between gap-2">
+                      <span>{quizError.message}</span>
+                      <button
+                        type="button"
+                        onClick={() => setQuizError(null)}
+                        aria-label="Dismiss error"
+                        title="Dismiss"
+                        className="shrink-0 -my-0.5 -mr-1 p-1 rounded text-rose-300/70 hover:text-rose-100 hover:bg-rose-400/15 transition-colors"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   )}
                 </div>

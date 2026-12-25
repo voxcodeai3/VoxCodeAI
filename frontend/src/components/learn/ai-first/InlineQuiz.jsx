@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Loader2, CheckCircle2, XCircle, ArrowRight, RotateCcw, Mic, MicOff, AlertCircle } from 'lucide-react';
+import { Loader2, CheckCircle2, XCircle, ArrowRight, RotateCcw, Mic, MicOff, AlertCircle, X } from 'lucide-react';
 import * as quizApi from '../../../services/miniQuizApi';
 import { useVoice } from '../../../context/VoiceContext';
 
@@ -56,6 +56,13 @@ export default function InlineQuiz({ quizId, onComplete, onBack }) {
     if (advanceTimerRef.current) clearTimeout(advanceTimerRef.current);
   }, []);
 
+  // Failed submissions/completions auto-dismiss after 15s (or via the X).
+  useEffect(() => {
+    if (!error) return;
+    const timer = setTimeout(() => setError(null), 15000);
+    return () => clearTimeout(timer);
+  }, [error]);
+
   useEffect(() => {
     voice.setFinalTranscriptHandler((spokenText) => {
       if (!spokenText || !quiz) return;
@@ -110,7 +117,7 @@ export default function InlineQuiz({ quizId, onComplete, onBack }) {
         nextTopic: null,
       });
     } catch (err) {
-      setError(err?.response?.data?.message || 'Could not complete the quiz. Please try again.');
+      setError({ message: err?.response?.data?.message || 'Could not complete the quiz. Please try again.' });
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -169,7 +176,7 @@ export default function InlineQuiz({ quizId, onComplete, onBack }) {
         }, 1500);
       }
     } catch (err) {
-      setError(err?.response?.data?.message || 'Failed to submit. Please try again.');
+      setError({ message: err?.response?.data?.message || 'Failed to submit. Please try again.' });
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -266,7 +273,7 @@ export default function InlineQuiz({ quizId, onComplete, onBack }) {
 
       {error && (
         <div className="mb-3 p-3 rounded-lg bg-rose-400/10 border border-rose-400/20 text-xs text-rose-300 flex items-center justify-between gap-2">
-          <span>{error}</span>
+          <span>{error.message}</span>
           <div className="flex items-center gap-1.5 shrink-0">
             {isLast && hasFeedback && (
               <button
@@ -282,6 +289,15 @@ export default function InlineQuiz({ quizId, onComplete, onBack }) {
               className="px-2 py-1 rounded border border-white/15 text-white/70 hover:bg-white/[0.06]"
             >
               Back to chats
+            </button>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              title="Dismiss"
+              className="p-1 rounded text-rose-300/70 hover:text-rose-100 hover:bg-rose-400/15 transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>

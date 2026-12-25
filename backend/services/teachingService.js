@@ -101,7 +101,17 @@ async function ensureConversationLink(session, userId, pathTitle) {
  * Topics before `startIndex` are completed, the one at `startIndex` is
  * current, the rest are pending.
  */
+function ensurePlanShape(session) {
+  if (!session.plan) session.plan = { topics: [], currentTopicIndex: 0 };
+  if (!Array.isArray(session.plan.topics)) session.plan.topics = [];
+  if (typeof session.plan.currentTopicIndex !== "number") {
+    session.plan.currentTopicIndex = 0;
+  }
+  return session.plan;
+}
+
 function buildPlan(session, flatTopics, startIndex = 0) {
+  const plan = ensurePlanShape(session);
   const topics = flatTopics.map((t, i) => ({
     index: i,
     heading: t.title,
@@ -109,9 +119,9 @@ function buildPlan(session, flatTopics, startIndex = 0) {
     stageId: t.stageId,
     status: i < startIndex ? "completed" : i === startIndex ? "current" : "pending",
   }));
-  session.plan.topics = topics;
-  session.plan.currentTopicIndex = Math.min(startIndex, Math.max(topics.length - 1, 0));
-  return session.plan;
+  plan.topics = topics;
+  plan.currentTopicIndex = Math.min(startIndex, Math.max(topics.length - 1, 0));
+  return plan;
 }
 
 /**
@@ -240,9 +250,12 @@ function reconcileEvaluations(pendingQuestions, rawEvaluations) {
  * never resending the full conversation, only headings + the last two
  * exchanges.
  */
-function getCompactState(session, conversation) {
+function getCompactState(session, conversation, currentIndex) {
   const topics = session.plan?.topics || [];
-  const idx = session.plan?.currentTopicIndex || 0;
+  const idx =
+    typeof currentIndex === "number"
+      ? currentIndex
+      : session.plan?.currentTopicIndex || 0;
   const current = topics[idx];
   const previous = topics[idx - 1];
   const messages = conversation?.messages || [];
@@ -311,6 +324,7 @@ If **(B) a question**: answer it briefly and STRICTLY using the current topic ("
 
 If **(A) an answer**:
 1. You MUST return exactly one evaluation for EVERY pending question id: ${questionIds}. Set handledAs:"answer".
+   The student may answer several questions in one message using the same numbering ("1. ... 2. ... 3. ..."). Map each answer to the matching question id and evaluate each question independently.
 2. If the student did NOT answer a question, treat it as not known: mark it result:"incorrect", set "unanswered":true, and in "feedback" give the correct answer with a short explanation.
 3. If the student's answer is wrong or only partially correct, mark result:"incorrect" or "partially_correct" and in "feedback" correct the mistake and explain why.
 4. If the student's answer is correct, mark result:"correct" with a brief positive confirmation.
@@ -347,6 +361,19 @@ Answer the student's question STRICTLY using the current topic ("${current.headi
 ## Response format
 Respond as minified JSON on a single line. No markdown fences.
 {"message":"<your scoped answer>","state":"teaching"}`;
+}
+
+// Detect AI replies that prematurely tell the student they can move on. Used
+// when the server-side gate has determined the answer is NOT yet complete.
+function claimsReadyToAdvance(text) {
+  const value = String(text || "");
+  return (
+    /\bready\s+(?:for|to)\s+(?:the\s+)?(?:next|quiz|move|continue|proceed)\b/i.test(value) ||
+    /\bready\s+for\s+next\b/i.test(value) ||
+    /\byou(?:['’]re|\s+are)?\s+ready\b/i.test(value) ||
+    /\b(?:let'?s|we\s+can|you\s+can)\s+(?:move|go|proceed)\s+(?:on|ahead|to\s+the\s+next)\b/i.test(value) ||
+    /\b(?:move|go)\s+on\s+to\s+the\s+next\s+(?:topic|question)\b/i.test(value)
+  );
 }
 
 // Clean AI reply: strip any JSON wrapper artifacts so only clean text/markdown is stored
@@ -508,7 +535,7 @@ async function teachNextTopic(userId, sessionId) {
 
   const { path, convo, studentLevel } = await loadSessionContext(userId, session);
   const topics = session.plan.topics;
-  let idx = session.plan.currentTopicIndex || 0;
+  const idx = session.plan.currentTopicIndex || 0;
 
   // Decide whether to advance past the current topic. "/next" is an explicit
   // "move on" signal from the client, so advance when the current topic is
@@ -522,43 +549,53 @@ async function teachNextTopic(userId, sessionId) {
   // "teaching" state (e.g. awaiting_answer) — the AI reply may contain no
   // extractable question marks, which would otherwise pin Next to topic 0.
   const alreadyTaught = session.teachingState && session.teachingState !== "teaching";
-  if (currentTopic && (currentCompleted || hasPending || alreadyTaught)) {
-    if (!currentCompleted) currentTopic.status = "completed"; // advisory skip
-    idx += 1;
-    session.plan.currentTopicIndex = idx;
-  }
+  const shouldAdvance = Boolean(
+    currentTopic && (currentCompleted || hasPending || alreadyTaught),
+  );
+  const targetIdx = shouldAdvance ? idx + 1 : idx;
 
   // Path already fully taught?
-  if (idx >= topics.length) {
+  if (targetIdx >= topics.length) {
+    if (currentTopic && currentTopic.status !== "completed") {
+      currentTopic.status = "completed";
+    }
+    session.plan.currentTopicIndex = targetIdx;
     session.teachingState = "completed";
+    session.lastActivity = new Date();
     await session.save();
     return {
       message: "You've completed every topic in this path! 🎉 Review a topic from the roadmap or pick a new path.",
       questions: [],
-      topicIndex: idx,
+      topicIndex: targetIdx,
       state: "completed",
       pathCompleted: true,
       session: sessionSummary(session),
     };
   }
 
-  const current = topics[idx];
-  const compact = getCompactState(session, convo);
+  const current = topics[targetIdx];
+  const compact = getCompactState(session, convo, targetIdx);
 
   // Build learnerContext with all teaching instructions — same structure as
-  // /ai/chat, so the AI provider sees an identical request shape.
-  const learnerContext = `Teaching path: ${path.title}. Student level: ${studentLevel}. Current topic (index ${idx}): "${current.heading}". Previous topic: "${compact.previousHeading || "none (this is the first topic)"}". Full syllabus: ${compact.allHeadings.map((h, i) => `${i}. ${h}`).join(" | ")}.
+  // /ai/chat, so the AI provider sees an identical request shape. The recent
+  // exchanges are passed only via `history` below (never duplicated here).
+  const nextHeading = compact.allHeadings[targetIdx + 1] || "";
+  const learnerContext = `Teaching path: ${path.title}. Student level: ${studentLevel}. Current topic (index ${targetIdx}): "${current.heading}". Previous topic: "${compact.previousHeading || "none (this is the first topic)"}". Next topic: "${nextHeading || "none (this is the last topic)"}". Full syllabus: ${compact.allHeadings.map((h, i) => `${i}. ${h}`).join(" | ")}.
 
-TEACHING INSTRUCTIONS:
-- Teach EXACTLY "${current.heading}". Start from the basics, use a short real-world analogy, then a small code example with key lines explained.
-- Use markdown (headings, bold, short lists, fenced code blocks) for readability.
-- Do NOT teach any other topic. Do not jump ahead or behind.
-- END with exactly 3 check questions about "${current.heading}": one prediction, one difference/recall, one "explain in your own words".
-- For multiple choice, label options and tell the student to reply with the option number.
-- Do NOT reveal the answers. Wait for the student.
-- Recent conversation: ${compact.lastTwoExchanges.length ? compact.lastTwoExchanges.map(m => `${m.role}: ${m.content}`).join(" | ") : "(none)"}
-
-CRITICAL: Respond with PLAIN TEXT / MARKDOWN only. Do NOT output JSON. Do NOT wrap your response in JSON objects like {"message":...} or {"reply":...}. Just write your teaching response directly as plain text.`;
+LESSON FORMAT (follow strictly):
+- This is the START of a brand-new topic: "${current.heading}". Do NOT continue, finish, or copy any code/example from the previous topic or recent conversation. Start fresh.
+- Assume the student knows NOTHING about "${current.heading}". Teach the whole topic from the very basics, step by step.
+- Use markdown with these sections in this exact order:
+  1. "## ${current.heading}" followed by a simple definition of what it is and why it matters.
+  2. "### Real-world analogy" — one short everyday analogy.
+  3. "### Small example" — ONE tiny runnable example (at most ~12 lines) in a fenced code block, then a short bullet list explaining the key lines one by one.
+  4. "### Check your understanding" — exactly 3 numbered check questions about what you just taught: one prediction, one difference/recall, one "explain in your own words".
+- Number the 3 check questions exactly "1.", "2.", "3." — each on its own line. Never repeat the same number for multiple questions.
+- For multiple choice, label options A), B), C)... and tell the student to reply with the option letter.
+- Do NOT jump ahead or teach any other topic. Do NOT reveal the answers. Wait for the student.
+- Never dump a full HTML document, full webpage, or long stylesheet. Keep the example minimal and focused on the basics.
+- Put the ENTIRE lesson including the code example inside the reply message text (markdown with fenced code blocks). Do NOT put the lesson only in the "code" field.
+- Do NOT output raw JSON inside the lesson text.`;
 
   try {
     const raw = await generateResponse({
@@ -570,15 +607,45 @@ CRITICAL: Respond with PLAIN TEXT / MARKDOWN only. Do NOT output JSON. Do NOT wr
       codingContext: "",
     });
 
-    const replyText = cleanAiReply(raw.reply || "");
-    const questions = extractQuestionsFromReply(replyText);
+    const rawParsed = raw.parsed || {};
+    let replyText = cleanAiReply(
+      typeof rawParsed.message === "string" && rawParsed.message.trim()
+        ? rawParsed.message
+        : raw.reply || "",
+    );
+    // The general chat wrapper asks models to split code into a separate
+    // `code` field. For a lesson the example belongs with the explanation, so
+    // fold it back in if the model still separated it.
+    const rawCode = typeof raw.code === "string" ? raw.code.trim() : "";
+    if (rawCode && !replyText.includes(rawCode)) {
+      replyText = `${replyText}${replyText ? "\n\n" : ""}\`\`\`\n${rawCode}\n\`\`\``;
+    }
+    const questions = extractQuestionsFromReply(replyText, current.heading);
+    // If the AI omitted check questions entirely, the synthesized fallback
+    // questions are stored in the session — show them in the reply too so the
+    // student actually sees what to answer.
+    if (questions.length && !/\?/.test(replyText)) {
+      const list = questions
+        .map((q, i) => {
+          const options = q.options ? ` (${q.options.join(", ")})` : "";
+          return `${i + 1}. ${q.prompt}${options}`;
+        })
+        .join("\n");
+      replyText = `${replyText}${replyText ? "\n\n" : ""}### Check your understanding\n\n${list}`;
+    }
 
+    // Apply advancement ONLY after the AI succeeds so a failed request never
+    // silently skips a topic or advances the plan.
+    if (shouldAdvance && currentTopic && currentTopic.status !== "completed") {
+      currentTopic.status = "completed";
+    }
+    session.plan.currentTopicIndex = targetIdx;
     session.teachingState = "awaiting_answer";
     session.pendingQuestions = questions;
     session.lastActivity = new Date();
-    session.interactionCount += 1;
+    session.interactionCount = (session.interactionCount || 0) + 1;
     topics.forEach((t, i) => {
-      t.status = i < idx ? "completed" : i === idx ? "current" : "pending";
+      t.status = i < targetIdx ? "completed" : i === targetIdx ? "current" : "pending";
     });
     syncCurrentTopic(session);
     await session.save();
@@ -589,7 +656,7 @@ CRITICAL: Respond with PLAIN TEXT / MARKDOWN only. Do NOT output JSON. Do NOT wr
     return {
       message: replyText,
       questions,
-      topicIndex: idx,
+      topicIndex: targetIdx,
       topicHeading: current.heading,
       state: session.teachingState,
       pathCompleted: false,
@@ -603,28 +670,115 @@ CRITICAL: Respond with PLAIN TEXT / MARKDOWN only. Do NOT output JSON. Do NOT wr
   }
 }
 
+function stripInlineMarkdown(text) {
+  return String(text || "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function fallbackQuestionsForTopic(heading) {
+  const topic = String(heading || "this topic").trim() || "this topic";
+  return [
+    {
+      id: 1,
+      type: "recall",
+      prompt: `In your own words, what is ${topic} and what is it used for?`,
+      options: null,
+    },
+    {
+      id: 2,
+      type: "prediction",
+      prompt: `Predict what happens when ${topic} is used in a simple example, then explain why.`,
+      options: null,
+    },
+    {
+      id: 3,
+      type: "explain",
+      prompt: `What is one common mistake to avoid with ${topic}, and why?`,
+      options: null,
+    },
+  ];
+}
+
 /**
- * Extract check questions from the AI's teaching reply. Looks for sentences
- * ending with "?" or numbered items. Falls back to an empty array (the AI
- * may not always include questions, which is acceptable).
+ * Extract the check questions from the AI's teaching reply.
+ *
+ * Primary strategy: parse explicit numbered / Q-numbered / bulleted blocks
+ * (including multi-line option lists) and keep the LAST three that contain a
+ * "?" — the check questions are always at the end of the lesson. Fallback:
+ * sentence-level questions. If nothing can be extracted at all, synthesize
+ * topic-based check questions so the understanding gate never silently
+ * disappears.
  */
-function extractQuestionsFromReply(text) {
-  if (!text) return [];
-  const questions = [];
-  // Split on common question markers
-  const parts = text.split(/(?=\d+\.\s|(?<=[.!?])\s+)/);
-  for (const part of parts) {
-    const trimmed = part.trim();
-    if (trimmed.endsWith("?") || trimmed.includes("?")) {
-      questions.push({
-        id: questions.length + 1,
-        type: "other",
-        prompt: trimmed.slice(0, 500),
-        options: null,
-      });
+function extractQuestionsFromReply(text, heading) {
+  if (!text) return fallbackQuestionsForTopic(heading);
+  const source = String(text).replace(/\r\n?/g, "\n");
+  const itemRe =
+    /^\s*(?:\*\*|__)?\s*(?:Q\s*(\d+)|(\d+))\s*[.):\-]\s*(?:\*\*|__)?\s*(.*)$/i;
+  const bulletRe = /^\s*[-*•]\s+(.*)$/;
+
+  // Group lines into blocks so multi-line questions and option lists stay
+  // together. A blank line closes the current block.
+  const blocks = [];
+  let currentBlock = null;
+  for (const line of source.split("\n")) {
+    const numbered = line.match(itemRe);
+    const bullet = !numbered ? line.match(bulletRe) : null;
+    if (numbered || bullet) {
+      if (currentBlock) blocks.push(currentBlock);
+      currentBlock = { text: numbered ? numbered[3] : bullet[1], marker: true };
+    } else if (!line.trim()) {
+      if (currentBlock) {
+        blocks.push(currentBlock);
+        currentBlock = null;
+      }
+    } else if (currentBlock) {
+      currentBlock.text += `\n${line.trim()}`;
     }
   }
-  return questions.slice(0, 3);
+  if (currentBlock) blocks.push(currentBlock);
+
+  let candidates = blocks
+    .filter((b) => b.marker && b.text.includes("?"))
+    .map((b) => b.text);
+
+  // Fallback: sentence-level questions anywhere in the reply.
+  if (!candidates.length) {
+    const withoutLeadingNumbers = source.replace(
+      /^\s*(?:\*\*|__)?\s*(?:Q\s*\d+|\d+)\s*[.):\-]\s*(?:\*\*|__)?\s*/gim,
+      "",
+    );
+    candidates = withoutLeadingNumbers
+      .split(/(?<=\?)\s+|\n+/)
+      .map((s) =>
+        s
+          .replace(
+            /^\s*(?:\*\*|__)?\s*(?:Q\s*\d+|\d+)\s*[.):\-]\s*(?:\*\*|__)?\s*/i,
+            "",
+          )
+          .trim(),
+      )
+      .filter((s) => s.includes("?"));
+  }
+
+  // Take the last three question blocks (check questions are at the end).
+  const picked = candidates.slice(-3);
+  const questions = [];
+  for (const block of picked) {
+    const prompt = stripInlineMarkdown(block).slice(0, 500);
+    if (!prompt) continue;
+    if (questions.some((q) => q.prompt === prompt)) continue;
+    questions.push({
+      id: questions.length + 1,
+      type: "other",
+      prompt,
+      options: null,
+    });
+  }
+  return questions.length ? questions : fallbackQuestionsForTopic(heading);
 }
 
 /**
@@ -650,8 +804,9 @@ async function submitAnswer(userId, sessionId, studentAnswer) {
   }
 
   const { path, convo, studentLevel } = await loadSessionContext(userId, session);
-  const idx = session.plan.currentTopicIndex || 0;
-  const current = session.plan.topics[idx] || { heading: "the current topic" };
+  const topics = session.plan?.topics || [];
+  const idx = session.plan?.currentTopicIndex || 0;
+  const current = topics[idx] || { heading: "the current topic" };
   const compact = getCompactState(session, convo);
   const answer = studentAnswer.trim().slice(0, 4000);
 
@@ -691,14 +846,21 @@ async function submitAnswer(userId, sessionId, studentAnswer) {
     !askedQuestion &&
     evaluations.length === pending.length &&
     evaluations.every((e) => e.result === "correct" && !e.unanswered);
-  const understood = allCorrect && aiClaimedUnderstood;
+  // The server-side gate is authoritative: all-correct evaluations are what
+  // unlock the quiz — the AI's own `understood` flag can neither force
+  // advancement nor veto a fully correct set of answers.
+  const understood = allCorrect;
 
   let nextQuestions = [];
   if (!askedQuestion && !understood) {
+    const aiProvidedQuestions =
+      Array.isArray(parsed.questions) && parsed.questions.length > 0;
     nextQuestions = normalizeQuestions(parsed.questions);
+    let synthesizedRetry = false;
     if (!nextQuestions.length) {
       // The AI did not supply replacement questions. Re-ask the missed ones
       // (or all pending ones) so the understanding check never silently ends.
+      synthesizedRetry = true;
       const missedIds = new Set(
         evaluations.filter((e) => e.result !== "correct").map((e) => String(e.id)),
       );
@@ -709,10 +871,20 @@ async function submitAnswer(userId, sessionId, studentAnswer) {
       }));
     }
 
-    // If the AI prematurely claimed understanding (e.g. after only one of
-    // three answers), do not show its "ready for next" message. Replace it
+    const retryLines = nextQuestions
+      .map((q, i) => {
+        const options = q.options ? ` (${q.options.join(", ")})` : "";
+        return `${i + 1}. ${q.prompt}${options}`;
+      })
+      .join("\n");
+    // If the AI prematurely claimed understanding / readiness (even with
+    // understood:false), do not show its "ready for next" message. Replace it
     // with deterministic per-question feedback and re-ask the questions.
-    if (aiClaimedUnderstood) {
+    if (
+      aiClaimedUnderstood ||
+      !replyText.trim() ||
+      claimsReadyToAdvance(replyText)
+    ) {
       const feedbackLines = evaluations.map((e, i) => {
         const label =
           e.result === "correct"
@@ -728,33 +900,33 @@ async function submitAnswer(userId, sessionId, studentAnswer) {
             : "";
         return `- Question ${i + 1}: ${label}${detail}`;
       });
-      const retryLines = nextQuestions
-        .map((q, i) => {
-          const options = q.options ? ` (${q.options.join(", ")})` : "";
-          return `${i + 1}. ${q.prompt}${options}`;
-        })
-        .join("\n");
       replyText =
         `We can't move on yet — every check question needs a correct answer. Let's review:\n\n` +
         `${feedbackLines.join("\n")}\n\n` +
         `Please answer these before we continue:\n${retryLines}`;
+    } else if (synthesizedRetry || !aiProvidedQuestions) {
+      // The AI corrected the mistakes in its message but omitted replacement
+      // questions — append them so the student sees what to answer next.
+      replyText = `${replyText}\n\nPlease answer these to continue:\n${retryLines}`;
     }
+  } else if (understood && !replyText.trim()) {
+    replyText = "All check questions are correct — you're ready for the quiz.";
   }
 
-  session.interactionCount += 1;
+  session.interactionCount = (session.interactionCount || 0) + 1;
   session.lastActivity = new Date();
   if (askedQuestion) {
     // Student asked a question instead of answering — keep the questions
     // pending and stay in the awaiting-answer state.
     session.teachingState = "awaiting_answer";
+    if (!replyText.trim()) {
+      replyText = "Still waiting for your answers to the check questions.";
+    }
   } else {
-    if (understood) session.checksPassed += 1;
+    if (understood) session.checksPassed = (session.checksPassed || 0) + 1;
     session.teachingState = understood ? "ready_for_practice" : "reviewing";
     session.pendingQuestions = understood ? [] : nextQuestions;
-    if (understood) {
-      const topics = session.plan.topics;
-      if (topics[idx]) topics[idx].status = "completed";
-    }
+    if (understood && topics[idx]) topics[idx].status = "completed";
   }
   await session.save();
 
@@ -791,8 +963,8 @@ async function askScopedQuestion(userId, sessionId, question) {
   }
 
   const { path, convo, studentLevel } = await loadSessionContext(userId, session);
-  const topics = session.plan.topics;
-  const idx = session.plan.currentTopicIndex || 0;
+  const topics = session.plan?.topics || [];
+  const idx = session.plan?.currentTopicIndex || 0;
   const current = topics[idx] || { heading: "the current topic" };
   const completedHeadings = topics.slice(0, idx).map((t) => t.heading);
   const compact = getCompactState(session, convo);

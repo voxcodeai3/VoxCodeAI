@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { Send, Loader2, Volume2, VolumeX, Mic, MicOff, AlertCircle, ArrowRight } from 'lucide-react';
+import { Send, Loader2, Volume2, VolumeX, Mic, MicOff, AlertCircle, ArrowRight, X } from 'lucide-react';
 import api from '../../../services/api';
 import { useVoice } from '../../../context/VoiceContext';
 import Markdown from '../../Markdown';
@@ -80,6 +80,43 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
   // Tracks which session the current messages belong to so switching sessions
   // (e.g. another learning path) never leaks the previous conversation.
   const loadedSessionRef = useRef(null);
+  // 15s auto-dismiss timers for failed/error chat bubbles.
+  const errorTimersRef = useRef(new Map());
+
+  const dismissMessage = useCallback((id) => {
+    const timer = errorTimersRef.current.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      errorTimersRef.current.delete(id);
+    }
+    setMessages(prev => prev.filter(m => m.id !== id));
+  }, []);
+
+  // Failed messages are temporary: each error bubble disappears on its own
+  // after 15s unless the user dismisses it first.
+  useEffect(() => {
+    const timers = errorTimersRef.current;
+    const currentErrorIds = new Set(messages.filter(m => m.isError).map(m => m.id));
+    for (const id of currentErrorIds) {
+      if (!timers.has(id)) {
+        timers.set(id, setTimeout(() => {
+          timers.delete(id);
+          setMessages(prev => prev.filter(m => m.id !== id));
+        }, 15000));
+      }
+    }
+    for (const [id, timer] of timers.entries()) {
+      if (!currentErrorIds.has(id)) {
+        clearTimeout(timer);
+        timers.delete(id);
+      }
+    }
+  }, [messages]);
+
+  useEffect(() => () => {
+    for (const timer of errorTimersRef.current.values()) clearTimeout(timer);
+    errorTimersRef.current.clear();
+  }, []);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -279,7 +316,20 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
                   ? 'bg-rose-500/10 text-rose-300 border border-rose-400/20'
                   : 'bg-white/[0.04] text-white/80 border border-white/[0.06]'
             }`}>
-              {msg.role === 'assistant' && !msg.isError ? (
+              {msg.isError ? (
+                <div className="flex items-start gap-2">
+                  <div className="whitespace-pre-wrap text-sm flex-1">{msg.content}</div>
+                  <button
+                    type="button"
+                    onClick={() => dismissMessage(msg.id)}
+                    aria-label="Dismiss error"
+                    title="Dismiss"
+                    className="shrink-0 -mr-1 -mt-1 p-1 rounded text-rose-300/70 hover:text-rose-100 hover:bg-rose-400/15 transition-colors"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : msg.role === 'assistant' ? (
                 <Markdown content={msg.content} />
               ) : (
                 <div className="whitespace-pre-wrap text-sm">{msg.content}</div>

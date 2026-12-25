@@ -184,16 +184,31 @@ function unwrapNestedReply(parsed, depth = 0) {
 function extractJson(raw) {
   if (!raw) throw new Error("Empty AI response");
   let text = String(raw).trim();
-  text = text.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "");
-  const start = text.indexOf("{");
+  text = text.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
+
+  // Plain-text/markdown teaching replies often contain code with braces
+  // (`{ ... }` in CSS/JS). Only treat the response as a JSON wrapper when it
+  // starts with an object or contains a real wrapper key — never slice from
+  // an arbitrary "{" (that used to discard the whole lesson and return only
+  // the code fragment inside the braces).
+  const wrapperKey =
+    /\{\s*"(?:reply|message|response|question|result|feedback|evaluations|handledAs|understood)"\s*:/;
+  const startsWithObject = text.startsWith("{");
+  const match = startsWithObject ? null : text.match(wrapperKey);
+  const start = startsWithObject ? 0 : match ? match.index : -1;
+  if (start === -1) {
+    return { reply: text, code: null, response_mode: null };
+  }
   const end = text.lastIndexOf("}");
-  if (start === -1 || end === -1 || end <= start) {
+  if (end <= start) {
     return { reply: text, code: null, response_mode: null };
   }
   const candidate = text.slice(start, end + 1);
   const parsed = parseWrapperText(candidate);
   if (parsed) return unwrapNestedReply(parsed);
-  return { reply: candidate, code: null, response_mode: null };
+  // Not a valid JSON wrapper — preserve the full text instead of returning
+  // only the brace range.
+  return { reply: text, code: null, response_mode: null };
 }
 
 function heuristicModality(reply, code) {
@@ -411,7 +426,7 @@ async function generateResponse({
   throw err;
 }
 
-module.exports = { generateResponse, generateQuestion, evaluateAnswer };
+module.exports = { generateResponse, generateQuestion, evaluateAnswer, extractJson };
 
 /* ── Learning question generation ───────────────────────────────────────── */
 
