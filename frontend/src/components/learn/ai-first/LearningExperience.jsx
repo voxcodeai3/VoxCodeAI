@@ -24,6 +24,8 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
   const [quizId, setQuizId] = useState(null);
   const [progression, setProgression] = useState(null);
   const [completing, setCompleting] = useState(false);
+  const completingRef = useRef(false);
+  const [quizError, setQuizError] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [topicError, setTopicError] = useState(null);
   // Latest topic the AI is teaching, kept in sync from session summaries so
@@ -130,6 +132,7 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
 
   const handleStartQuiz = useCallback(async () => {
     if (!sessionId) return;
+    setQuizError(null);
     try {
       const r = await api.post('/learning/quiz/start', {
         teachingSessionId: sessionId,
@@ -137,24 +140,16 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
       });
       setQuizId(r.data.quiz._id);
       setView('quiz');
-    } catch (err) { console.error('Start quiz failed:', err?.response?.data?.message || err.message); }
+    } catch (err) {
+      const msg = err?.response?.data?.message || 'Could not start the quiz. Please try again.';
+      console.error('Start quiz failed:', msg);
+      setQuizError(msg);
+    }
   }, [sessionId, pathId]);
 
-  const handleQuizComplete = useCallback(async (result) => {
-    setView('teacher');
-    setQuizId(null);
-    if (result?.passed && position?.current?.id) {
-      const chk = await getProgressionCheck(pathId, position.current.id).catch(() => null);
-      setProgression(chk);
-      if (chk?.decision === 'READY') {
-        await handleCompleteTopic();
-      }
-    }
-    loadData();
-  }, [pathId, position]);
-
   const handleCompleteTopic = useCallback(async () => {
-    if (!sessionId || completing) return;
+    if (!sessionId || completingRef.current) return false;
+    completingRef.current = true;
     setCompleting(true);
     try {
       const r = await api.post(`/learning/teaching/session/${sessionId}/complete-topic`);
@@ -165,13 +160,34 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
         });
         setSession(nextSess.data.session);
         setSessionId(nextSess.data.session._id);
+        setPosition(nextSess.data.position || null);
         setTeachingState('teaching');
         setView('teacher');
       }
-      loadData();
-    } catch (err) { console.error('Complete topic failed:', err?.response?.data?.message || err.message); }
-    setCompleting(false);
-  }, [sessionId, pathId, completing]);
+      return true;
+    } catch (err) {
+      console.error('Complete topic failed:', err?.response?.data?.message || err.message);
+      return false;
+    } finally {
+      completingRef.current = false;
+      setCompleting(false);
+    }
+  }, [sessionId, pathId]);
+
+  const handleQuizComplete = useCallback(async (result) => {
+    setView('teacher');
+    setQuizId(null);
+    setQuizError(null);
+    setProgression(null);
+    if (result?.passed && position?.current?.id) {
+      const chk = await getProgressionCheck(pathId, position.current.id).catch(() => null);
+      setProgression(chk);
+      if (chk?.decision === 'READY') {
+        await handleCompleteTopic();
+      }
+    }
+    await loadData();
+  }, [pathId, position, handleCompleteTopic, loadData]);
 
   const handlePractice = useCallback(async () => {
     if (!position?.current?.id) return;
@@ -394,13 +410,15 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
                       <>
                         <button
                           onClick={handleStartQuiz}
-                          className="px-2.5 py-1.5 rounded-lg border border-white/[0.08] text-xs text-white/60 hover:text-white/80 hover:bg-white/[0.04] flex items-center gap-1.5 sm:px-3"
+                          disabled={completing}
+                          className="px-2.5 py-1.5 rounded-lg border border-white/[0.08] text-xs text-white/60 hover:text-white/80 hover:bg-white/[0.04] flex items-center gap-1.5 sm:px-3 disabled:opacity-40"
                         >
                           <BookOpen className="w-3.5 h-3.5" /> Quiz
                         </button>
                         <button
                           onClick={handlePractice}
-                          className="px-2.5 py-1.5 rounded-lg border border-cyan-400/20 text-xs text-cyan-400 hover:bg-cyan-400/10 flex items-center gap-1.5 sm:px-3"
+                          disabled={completing}
+                          className="px-2.5 py-1.5 rounded-lg border border-cyan-400/20 text-xs text-cyan-400 hover:bg-cyan-400/10 flex items-center gap-1.5 sm:px-3 disabled:opacity-40"
                         >
                           <Code2 className="w-3.5 h-3.5" /> Practice in Code
                         </button>
@@ -420,6 +438,11 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
                       </div>
                     )}
                   </div>
+                  {quizError && (
+                    <div className="mt-2 px-2 py-1.5 rounded bg-rose-400/10 border border-rose-400/20 text-[11px] text-rose-300">
+                      {quizError}
+                    </div>
+                  )}
                 </div>
               </div>
             ) : (

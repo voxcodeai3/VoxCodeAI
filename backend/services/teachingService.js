@@ -162,13 +162,77 @@ function normalizeQuestions(rawQuestions) {
     .map((q, i) => {
       const type = allowed.includes(q?.type) ? q.type : "other";
       return {
-        id: typeof q?.id === "number" ? q.id : i + 1,
+        // Pending question ids are always sequential 1..N so evaluations map
+        // cleanly across re-asked / follow-up questions.
+        id: i + 1,
         type,
         prompt: String(q?.prompt || q?.question || "").slice(0, 500),
         options: Array.isArray(q?.options) ? q.options.map((o) => String(o).slice(0, 120)) : null,
       };
     })
     .filter((q) => q.prompt);
+}
+
+function normalizeEvaluationResult(result) {
+  const value = String(result || "").toLowerCase().trim().replace(/\s+/g, "_");
+  if (value === "correct") return "correct";
+  if (value === "partially_correct" || value === "partial") return "partially_correct";
+  if (value === "unclear") return "unclear";
+  return "incorrect";
+}
+
+/**
+ * Reconcile the AI's evaluations with the pending questions. Every pending
+ * question must receive an evaluation; unanswered/missing questions are
+ * treated as incorrect so a student can never pass the gate by answering only
+ * some of the check questions.
+ */
+function reconcileEvaluations(pendingQuestions, rawEvaluations) {
+  const raw = Array.isArray(rawEvaluations)
+    ? rawEvaluations.filter((e) => e && typeof e === "object")
+    : [];
+  const used = new Set();
+
+  return pendingQuestions.map((q, index) => {
+    let foundIndex = raw.findIndex(
+      (e, i) =>
+        !used.has(i) &&
+        e.id !== undefined &&
+        e.id !== null &&
+        e.id !== "" &&
+        String(e.id) === String(q.id),
+    );
+
+    // Only use a positional fallback when that evaluation has no id at all;
+    // never let an evaluation for another question id be reused.
+    if (foundIndex === -1) {
+      const positional = raw[index];
+      const hasId =
+        positional &&
+        positional.id !== undefined &&
+        positional.id !== null &&
+        positional.id !== "";
+      if (positional && !hasId && !used.has(index)) foundIndex = index;
+    }
+
+    if (foundIndex === -1) {
+      return {
+        id: q.id,
+        result: "incorrect",
+        feedback: "You did not answer this question.",
+        unanswered: true,
+      };
+    }
+
+    used.add(foundIndex);
+    const evaluation = raw[foundIndex];
+    return {
+      id: q.id,
+      result: normalizeEvaluationResult(evaluation.result),
+      feedback: String(evaluation.feedback || evaluation.explanation || "").trim(),
+      ...(evaluation.unanswered === true ? { unanswered: true } : {}),
+    };
+  });
 }
 
 /**
@@ -224,36 +288,40 @@ function sessionSummary(session) {
 // ─── Compact prompt builders (evaluate / scoped Q&A) ────────────────
 
 function buildEvaluatePrompt({ path, current, pendingQuestions, studentAnswer, compact, studentLevel }) {
+  const questionIds = pendingQuestions.map((q) => q.id).join(", ");
   return `You are VoxCode, an expert AI coding teacher grading a student's answers.
 
 ## Context
 - Path: ${path.title}
 - Topic: "${current.heading}" (index ${compact.currentTopicIndex})
 - Level: ${studentLevel}
-- The 3 questions you asked:
-${pendingQuestions.map((q, i) => `${i + 1}. [${q.type}] ${q.prompt}${q.options ? ` (options: ${q.options.join(", ")})` : ""}`).join("\n")}
-- The student's answer: """${studentAnswer}"""
+- The ${pendingQuestions.length} check question(s) you asked (use these exact ids):
+${pendingQuestions.map((q, i) => `${i + 1}. [id ${q.id}] [${q.type}] ${q.prompt}${q.options ? ` (options: ${q.options.join(", ")})` : ""}`).join("\n")}
+- The student's message: """${studentAnswer}"""
 
 ## Recent conversation (last two exchanges)
 ${formatExchanges(compact.lastTwoExchanges)}
 
 ## Your job — UNDERSTANDING gate
 First decide what the student's message is:
-- **(A) An answer** to the 3 questions above, OR
+- **(A) An answer** to the check questions above, OR
 - **(B) A new question** that is NOT an answer (e.g. "what is X?", "why does Y happen?").
 
-If **(B) a question**: answer it briefly and STRICTLY using the current topic ("${current.heading}") and previously completed topics — never introduce a future topic. Then remind them you're still waiting for the 3 answers. Set handledAs:"question", understood:false, evaluations:[], questions:[] (the original 3 stay pending), state:"awaiting_answer".
+If **(B) a question**: answer it briefly and STRICTLY using the current topic ("${current.heading}") and previously completed topics — never introduce a future topic. Then remind them you're still waiting for the check-question answers. Set handledAs:"question", understood:false, evaluations:[], questions:[] (the original questions stay pending), state:"awaiting_answer".
 
 If **(A) an answer**:
-1. Grade it against the 3 questions. For each question the answer addresses, mark correct / partially_correct / incorrect with 1-2 sentences of kind, corrective feedback. Set handledAs:"answer".
-2. Decide "understood": true ONLY if the student clearly grasped the topic (majority correct AND the "explain in your own words" answer is sound). Be lenient on formatting, strict on concepts.
-3. If understood: confirm briefly and say you are ready for the next topic. Do NOT teach the next topic.
-4. If NOT understood: re-explain ONLY the missed part from a different angle, then ask 1-2 new check questions in "questions". Set understood:false.
+1. You MUST return exactly one evaluation for EVERY pending question id: ${questionIds}. Set handledAs:"answer".
+2. If the student did NOT answer a question, treat it as not known: mark it result:"incorrect", set "unanswered":true, and in "feedback" give the correct answer with a short explanation.
+3. If the student's answer is wrong or only partially correct, mark result:"incorrect" or "partially_correct" and in "feedback" correct the mistake and explain why.
+4. If the student's answer is correct, mark result:"correct" with a brief positive confirmation.
+5. Set understood:true ONLY when EVERY pending question has result:"correct" (including a sound explanation in their own words). If ANY question is unanswered, wrong, partially correct, or unclear, set understood:false and state:"reviewing".
+6. When understood is false: your "message" MUST give the per-question feedback/corrections first — including the correct answer and explanation for every unanswered or wrong question — then ask NEW check question(s) to verify the missed concept in "questions" (1-3 questions, each with id, type, prompt, options). NEVER say "ready for next" or move on when understood is false.
+7. When understood is true: confirm briefly and say they are ready for the quiz. Do NOT teach the next topic. Set questions:[] and state:"ready_for_next".
 
 ## Response format
 Respond as minified JSON on a single line. No markdown fences.
-{"handledAs":"answer","evaluations":[{"id":1,"result":"correct|partially_correct|incorrect","feedback":"..."}],"understood":true,"message":"<feedback + re-explanation or 'ready for next'>","questions":[],"state":"ready_for_next"}
-(If not understood: understood:false, state:"reviewing", include new questions. If the message was a question: handledAs:"question", understood:false, evaluations:[], questions:[], state:"awaiting_answer".)`;
+{"handledAs":"answer","evaluations":[{"id":1,"result":"correct|partially_correct|incorrect","unanswered":false,"feedback":"..."}],"understood":false,"message":"<per-question feedback + corrections + next check question>","questions":[{"id":1,"type":"recall","prompt":"...","options":null}],"state":"reviewing"}
+(If all questions are correct: understood:true, state:"ready_for_next", questions:[]. If the message was a question: handledAs:"question", understood:false, evaluations:[], questions:[], state:"awaiting_answer".)`;
 }
 
 function buildScopedQaPrompt({ path, current, compact, studentQuestion, completedHeadings, studentLevel }) {
@@ -607,24 +675,82 @@ async function submitAnswer(userId, sessionId, studentAnswer) {
   });
 
   const parsed = raw.parsed || {};
-  const replyText = cleanAiReply(
+  let replyText = cleanAiReply(
     typeof parsed.message === "string" && parsed.message.trim() ? parsed.message : raw.reply
   );
   // The AI classifies the message as an answer OR a (scoped) question.
   const askedQuestion = parsed.handledAs === "question";
-  const understood = !askedQuestion && parsed.understood === true;
-  const evaluations = Array.isArray(parsed.evaluations) ? parsed.evaluations : [];
+  const aiClaimedUnderstood = parsed.understood === true;
+  // Reconcile against ALL pending questions: unanswered/missing evaluations
+  // count as incorrect. Understanding is only accepted when every pending
+  // check question was answered correctly.
+  const evaluations = askedQuestion
+    ? []
+    : reconcileEvaluations(pending, parsed.evaluations);
+  const allCorrect =
+    !askedQuestion &&
+    evaluations.length === pending.length &&
+    evaluations.every((e) => e.result === "correct" && !e.unanswered);
+  const understood = allCorrect && aiClaimedUnderstood;
+
+  let nextQuestions = [];
+  if (!askedQuestion && !understood) {
+    nextQuestions = normalizeQuestions(parsed.questions);
+    if (!nextQuestions.length) {
+      // The AI did not supply replacement questions. Re-ask the missed ones
+      // (or all pending ones) so the understanding check never silently ends.
+      const missedIds = new Set(
+        evaluations.filter((e) => e.result !== "correct").map((e) => String(e.id)),
+      );
+      const missed = pending.filter((q) => missedIds.has(String(q.id)));
+      nextQuestions = (missed.length ? missed : pending).map((q, i) => ({
+        ...(q.toObject ? q.toObject() : q),
+        id: i + 1,
+      }));
+    }
+
+    // If the AI prematurely claimed understanding (e.g. after only one of
+    // three answers), do not show its "ready for next" message. Replace it
+    // with deterministic per-question feedback and re-ask the questions.
+    if (aiClaimedUnderstood) {
+      const feedbackLines = evaluations.map((e, i) => {
+        const label =
+          e.result === "correct"
+            ? "Correct"
+            : e.unanswered
+              ? "Not answered"
+              : e.result === "partially_correct"
+                ? "Partially correct"
+                : "Incorrect";
+        const detail =
+          e.feedback && e.feedback !== "You did not answer this question."
+            ? ` — ${e.feedback}`
+            : "";
+        return `- Question ${i + 1}: ${label}${detail}`;
+      });
+      const retryLines = nextQuestions
+        .map((q, i) => {
+          const options = q.options ? ` (${q.options.join(", ")})` : "";
+          return `${i + 1}. ${q.prompt}${options}`;
+        })
+        .join("\n");
+      replyText =
+        `We can't move on yet — every check question needs a correct answer. Let's review:\n\n` +
+        `${feedbackLines.join("\n")}\n\n` +
+        `Please answer these before we continue:\n${retryLines}`;
+    }
+  }
 
   session.interactionCount += 1;
   session.lastActivity = new Date();
   if (askedQuestion) {
-    // Student asked a question instead of answering — keep the 3 questions
+    // Student asked a question instead of answering — keep the questions
     // pending and stay in the awaiting-answer state.
     session.teachingState = "awaiting_answer";
   } else {
     if (understood) session.checksPassed += 1;
     session.teachingState = understood ? "ready_for_practice" : "reviewing";
-    session.pendingQuestions = understood ? [] : normalizeQuestions(parsed.questions);
+    session.pendingQuestions = understood ? [] : nextQuestions;
     if (understood) {
       const topics = session.plan.topics;
       if (topics[idx]) topics[idx].status = "completed";

@@ -216,6 +216,9 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
         id: `ai-${Date.now()}`,
         role: 'assistant',
         content: extractAiMessage(data.message),
+        evaluations: Array.isArray(data.evaluations) && data.evaluations.length
+          ? data.evaluations
+          : null,
         timestamp: new Date(),
       };
       setMessages(prev => [...prev, aiMsg]);
@@ -290,6 +293,27 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
                       : 'bg-rose-400/10 text-rose-400'
                 }`}>
                   {msg.evaluation.feedback}
+                </div>
+              )}
+              {Array.isArray(msg.evaluations) && msg.evaluations.length > 0 && (
+                <div className="mt-2 space-y-1">
+                  {msg.evaluations.map((ev, i) => (
+                    <div
+                      key={`${ev.id ?? i}-${i}`}
+                      className={`text-xs px-2 py-1 rounded ${
+                        ev.result === 'correct'
+                          ? 'bg-emerald-400/10 text-emerald-300'
+                          : ev.result === 'partially_correct'
+                            ? 'bg-amber-400/10 text-amber-300'
+                            : 'bg-rose-400/10 text-rose-300'
+                      }`}
+                    >
+                      <span className="font-medium">
+                        Question {i + 1}: {ev.unanswered ? 'Not answered' : ev.result === 'partially_correct' ? 'Partially correct' : ev.result === 'correct' ? 'Correct' : 'Incorrect'}
+                      </span>
+                      {ev.feedback ? ` — ${ev.feedback}` : ''}
+                    </div>
+                  ))}
                 </div>
               )}
             </div>

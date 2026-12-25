@@ -23,6 +23,48 @@ function sanitizeQuiz(quiz, includeAnswers = false) {
   return { ...obj, questions };
 }
 
+function buildQuizResult(quiz, nextTopicInfo = null) {
+  const total = quiz.total || (quiz.questions?.length ?? 0);
+  const score = quiz.score || 0;
+  const percentage =
+    typeof quiz.percentage === "number"
+      ? quiz.percentage
+      : total
+        ? Math.round((score / total) * 100)
+        : 0;
+  const passed =
+    typeof quiz.passed === "boolean"
+      ? quiz.passed
+      : percentage >= QUIZ_PASS_THRESHOLD;
+  const needsReview = percentage < QUIZ_REVIEW_THRESHOLD;
+  const review =
+    percentage >= QUIZ_REVIEW_THRESHOLD && percentage < QUIZ_PASS_THRESHOLD;
+  return {
+    score,
+    total,
+    percentage,
+    passed,
+    needsReview,
+    review,
+    topicStatus: passed
+      ? "understood"
+      : needsReview
+        ? "needs_review"
+        : "in_progress",
+    nextTopic: nextTopicInfo,
+  };
+}
+
+async function resolveNextTopicInfo(quiz) {
+  if (!quiz?.passed || !quiz.learningPath || !quiz.topic) return null;
+  try {
+    const { getNextTopic } = require("../services/roadmapService");
+    const nxt = await getNextTopic(quiz.learningPath, quiz.topic);
+    if (!nxt.path_completed) return nxt.next || null;
+  } catch {}
+  return null;
+}
+
 // POST /api/learning/quiz/start
 exports.startQuiz = async (req, res) => {
   try {
@@ -141,9 +183,29 @@ exports.submitAnswer = async (req, res) => {
     if (quiz.status !== "active") return res.status(400).json({ message: "Quiz not active" });
     const q = quiz.questions.find((qq) => qq.id === questionId);
     if (!q) return res.status(400).json({ message: "Question not found" });
-    // prevent duplicate
-    if (quiz.answers.find((a) => a.questionId === questionId)) {
-      return res.status(400).json({ message: "Already answered" });
+    // Idempotent retry: if this question was already answered (e.g. the client
+    // timed out and retried), return the stored evaluation instead of failing.
+    const existingAnswer = quiz.answers.find((a) => a.questionId === questionId);
+    if (existingAnswer) {
+      const status = existingAnswer.isCorrect
+        ? "correct"
+        : existingAnswer.score >= 0.4
+          ? "partial"
+          : "incorrect";
+      return res.json({
+        evaluation: {
+          status,
+          score: existingAnswer.score || 0,
+          explanation:
+            existingAnswer.feedback ||
+            (existingAnswer.isCorrect ? "Correct!" : "Already answered."),
+          missingConcept: existingAnswer.isCorrect ? null : q.topic,
+        },
+        correct: !!existingAnswer.isCorrect,
+        alreadyAnswered: true,
+        progress: `${quiz.answers.length} / ${quiz.questions.length}`,
+        quiz: sanitizeQuiz(quiz, false),
+      });
     }
 
     const evaluation = await evaluateAnswer(q, answer);
@@ -228,11 +290,22 @@ exports.completeQuiz = async (req, res) => {
     if (!isValidId(quizId)) return res.status(400).json({ message: "Invalid quizId" });
     const quiz = await MiniQuiz.findOne({ _id: quizId, user: userId });
     if (!quiz) return res.status(404).json({ message: "Quiz not found" });
+
+    // Idempotent: if the quiz was already completed (e.g. a retry after a
+    // timeout or a double click), return its stored result instead of failing
+    // with "Quiz not active" — otherwise the client gets permanently stuck.
+    if (quiz.status === "completed") {
+      const nextTopicInfo = await resolveNextTopicInfo(quiz);
+      return res.json({
+        quiz: sanitizeQuiz(quiz, true),
+        result: buildQuizResult(quiz, nextTopicInfo),
+        alreadyCompleted: true,
+      });
+    }
     if (quiz.status !== "active") return res.status(400).json({ message: "Quiz not active" });
 
     const total = quiz.questions.length;
     const answered = quiz.answers.length;
-    // Allow complete even if not all answered? For 3-5, require at least 1
     if (answered === 0) return res.status(400).json({ message: "No answers submitted" });
 
     const score = quiz.answers.reduce((s, a) => s + (a.score || 0), 0);
@@ -249,91 +322,98 @@ exports.completeQuiz = async (req, res) => {
     quiz.completedAt = new Date();
     await quiz.save();
 
-    // Update LearningMemory (quiz result record stays here; weak/strong via centralized service)
-    const mem = await LearningMemory.findOrCreate(userId);
-    // quizResults path-specific
-    mem.quizResults.push({
-      quizId: quiz._id,
-      topicId: quiz.topic,
-      topic: quiz.topic ? (await Topic.findById(quiz.topic).lean())?.title || "Topic" : "Topic",
-      learningPath: quiz.learningPath,
-      score,
-      total,
-      passed,
-      attempts: 1,
-    });
-    if (mem.quizResults.length > 50) mem.quizResults = mem.quizResults.slice(-50);
-    await mem.save();
+    // Memory/session bookkeeping must never fail the quiz result. The quiz is
+    // already saved as completed; any secondary write error is logged and the
+    // client still receives the result.
+    try {
+      const mem = await LearningMemory.findOrCreate(userId);
+      const topicTitle = quiz.topic
+        ? (await Topic.findById(quiz.topic).lean())?.title || "Topic"
+        : "Topic";
+      mem.quizResults.push({
+        quizId: quiz._id,
+        topicId: quiz.topic,
+        topic: topicTitle,
+        learningPath: quiz.learningPath,
+        score,
+        total,
+        passed,
+        attempts: 1,
+      });
+      if (mem.quizResults.length > 50) mem.quizResults = mem.quizResults.slice(-50);
+      await mem.save();
+    } catch (err) {
+      console.error("completeQuiz memory save error:", err.message);
+    }
 
-    // Centralized weak/strong updates (Step 7) — single source of memory logic.
-    const { applyQuizOutcome } = require("../services/memoryUpdateService");
-    await applyQuizOutcome(userId, quiz, { percentage, passed }).catch(() => {});
-    // Reload fresh (service saved its own copy) for session-state transitions below.
-    const mem2 = await LearningMemory.findOne({ user: userId });
+    try {
+      const { applyQuizOutcome } = require("../services/memoryUpdateService");
+      await applyQuizOutcome(userId, quiz, { percentage, passed }).catch(() => {});
+    } catch (err) {
+      console.error("completeQuiz outcome error:", err.message);
+    }
 
-    if (needsReview || review) {
-      // teaching session -> quiz_review
+    try {
+      const mem2 = await LearningMemory.findOne({ user: userId });
+      if (needsReview || review) {
+        if (mem2?.learningSession) {
+          mem2.learningSession.teachingState = "quiz_review";
+          mem2.learningSession.suggestedAction = "review_topic";
+        }
+      } else if (passed) {
+        if (mem2?.learningSession) {
+          mem2.learningSession.teachingState = "ready_for_practice";
+          mem2.learningSession.suggestedAction = "ready_for_practice";
+          mem2.learningSession.checksPassed =
+            (mem2.learningSession.checksPassed || 0) + 1;
+        }
+        if (
+          mem2 &&
+          quiz.topic &&
+          !(mem2.completedTopics || []).some((id) => id && id.toString() === quiz.topic.toString()) &&
+          percentage >= 80
+        ) {
+          mem2.completedTopics.push(quiz.topic);
+        }
+      }
+      if (mem2) {
+        mem2.lastActivity = new Date();
+        await mem2.save();
+      }
+    } catch (err) {
+      console.error("completeQuiz learning-memory update error:", err.message);
+    }
+
+    try {
       if (quiz.teachingSession) {
         const sess = await TeachingSession.findById(quiz.teachingSession);
         if (sess) {
-          sess.teachingState = "quiz_review";
+          if (needsReview || review) {
+            sess.teachingState = "quiz_review";
+          } else if (passed) {
+            sess.teachingState = "ready_for_practice";
+            sess.checksPassed = (sess.checksPassed || 0) + 1;
+          }
           sess.lastActivity = new Date();
           await sess.save();
         }
       }
-      if (mem2?.learningSession) {
-        mem2.learningSession.teachingState = "quiz_review";
-        mem2.learningSession.suggestedAction = "review_topic";
-      }
-    } else if (passed) {
-      // If teaching session, mark ready_for_practice
-      if (quiz.teachingSession) {
-        const sess = await TeachingSession.findById(quiz.teachingSession);
-        if (sess) {
-          sess.teachingState = "ready_for_practice";
-          sess.checksPassed += 1;
-          sess.lastActivity = new Date();
-          await sess.save();
-        }
-      }
-      if (mem2?.learningSession) {
-        mem2.learningSession.teachingState = "ready_for_practice";
-        mem2.learningSession.suggestedAction = "ready_for_practice";
-        mem2.learningSession.checksPassed = (mem2.learningSession.checksPassed || 0) + 1;
-      }
-      // Consider topic completed if passed strongly and not already
-      if (mem2 && !mem2.completedTopics.find((id) => id.toString() === quiz.topic.toString()) && percentage >= 80) {
-        mem2.completedTopics.push(quiz.topic);
-      }
+    } catch (err) {
+      console.error("completeQuiz teaching-session update error:", err.message);
     }
 
-    if (mem2) {
-      mem2.lastActivity = new Date();
-      await mem2.save();
-    }
-
-    // Also update teaching session if linked
     let nextTopicInfo = null;
-    if (passed && quiz.learningPath && quiz.topic) {
-      try {
+    try {
+      if (passed && quiz.learningPath && quiz.topic) {
         const { getNextTopic } = require("../services/roadmapService");
         const nxt = await getNextTopic(quiz.learningPath, quiz.topic);
         if (!nxt.path_completed) nextTopicInfo = nxt.next;
-      } catch {}
-    }
+      }
+    } catch {}
 
     res.json({
       quiz: sanitizeQuiz(quiz, true),
-      result: {
-        score,
-        total,
-        percentage,
-        passed,
-        needsReview,
-        review,
-        topicStatus: passed ? "understood" : needsReview ? "needs_review" : "in_progress",
-        nextTopic: nextTopicInfo,
-      },
+      result: buildQuizResult(quiz, nextTopicInfo),
     });
   } catch (err) {
     console.error("completeQuiz error:", err);
