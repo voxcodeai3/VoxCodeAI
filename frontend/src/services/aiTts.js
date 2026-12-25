@@ -13,11 +13,12 @@ let activeResolve = null;
  * Request AI TTS audio from the backend.
  * Returns an audio Blob URL or null if unavailable.
  */
-export async function fetchAiTts(text, { voice, speed } = {}) {
+export async function fetchAiTts(text, { voice, speed, signal } = {}) {
   try {
     const response = await api.post('/voice/tts', { text, voice, speed }, {
       responseType: 'blob',
       timeout: 30000,
+      signal,
     });
     if (response.data instanceof Blob && response.data.size > 0) {
       return URL.createObjectURL(response.data);

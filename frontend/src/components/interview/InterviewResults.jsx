@@ -1,4 +1,5 @@
-import { Trophy, CheckCircle, AlertTriangle, Target, MessageSquare, Code, BookOpen, X, RotateCcw } from 'lucide-react';
+import { useState } from 'react';
+import { Trophy, CheckCircle, AlertTriangle, Target, MessageSquare, Code, BookOpen, RotateCcw, Loader2 } from 'lucide-react';
 import { useInterview } from '../../context/InterviewContext';
 
 function ScoreCircle({ score, label, size = 48 }) {
@@ -31,7 +32,8 @@ function ScoreCircle({ score, label, size = 48 }) {
 }
 
 export default function InterviewResults() {
-  const { session, setShowResults, clearInterview, setInterviewState, retakeInterview } = useInterview();
+  const { session, clearInterview, retakeInterview } = useInterview();
+  const [retaking, setRetaking] = useState(false);
 
   if (!session) return null;
 
@@ -42,10 +44,13 @@ export default function InterviewResults() {
   };
 
   const handleRetake = async () => {
+    if (retaking) return;
+    setRetaking(true);
     try {
       await retakeInterview(session);
     } catch (err) {
       console.error('Failed to retake interview:', err);
+      setRetaking(false);
     }
   };
 
@@ -173,15 +178,17 @@ export default function InterviewResults() {
         <button
           type="button"
           onClick={handleRetake}
-          className="flex-1 flex items-center justify-center gap-2 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.06] px-4 py-2.5 text-xs text-cyan-300 hover:bg-cyan-400/[0.12] transition-all"
+          disabled={retaking}
+          className="flex-1 flex items-center justify-center gap-2 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.06] px-4 py-2.5 text-xs text-cyan-300 hover:bg-cyan-400/[0.12] transition-all disabled:opacity-40"
         >
-          <RotateCcw className="h-3.5 w-3.5" />
-          Retake
+          {retaking ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RotateCcw className="h-3.5 w-3.5" />}
+          {retaking ? 'Starting...' : 'Retake'}
         </button>
         <button
           type="button"
           onClick={handleClose}
-          className="flex-1 rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-2.5 text-xs text-white/50 hover:bg-white/[0.06] transition-all"
+          disabled={retaking}
+          className="flex-1 rounded-xl border border-white/[0.08] bg-white/[0.03] px-4 py-2.5 text-xs text-white/50 hover:bg-white/[0.06] transition-all disabled:opacity-40"
         >
           Done
         </button>

@@ -6,14 +6,14 @@ import { useAI } from '../../context/AIContext';
 function MessageBubble({ message }) {
   const isUser = message.type === 'user';
   const isAi = message.type === 'ai';
-  const { spokenMessageId, speakResponse, stopSpeaking, support, isSpeaking } = useVoice();
+  const { spokenMessageId, speakResponse, stopSpeaking, support, isSpeaking, voiceEnabled } = useVoice();
   const { retryLast } = useAI();
 
   const [copied, setCopied] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
   const isThisSpeaking = spokenMessageId === message.id && isSpeaking;
-  const canSpeak = isAi && support.tts && !isUser;
+  const canSpeak = isAi && support.tts && !isUser && voiceEnabled;
 
   const handleSpeak = () => {
     if (isThisSpeaking) {

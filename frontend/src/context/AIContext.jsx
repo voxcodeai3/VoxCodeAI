@@ -179,26 +179,23 @@ export function AIProvider({ children }) {
   }, [isAuthenticated, voice]);
 
   // When ConversationContext loads a conversation, populate AI messages.
+  // Deliberately keyed only on activeConversation: re-running this when
+  // isThinking toggles would overwrite the optimistic user message and the AI
+  // reply with the stale saved snapshot while chatting in a loaded history
+  // conversation.
   useEffect(() => {
     if (!activeConversation) {
       // No active conversation — show greeting (but only if we're not in the middle of something).
       // Also skip if we just synced after a chat (syncingRef prevents race condition),
       // and skip if the user already sent messages this session (interactedRef prevents
       // wiping optimistic/error messages before any server conversation exists).
-      if (!isThinking && !syncingRef.current && !interactedRef.current) setMessages(GREETING());
+      if (!isThinkingRef.current && !syncingRef.current && !interactedRef.current) {
+        setMessages(GREETING());
+      }
       return;
     }
+
     const serverMessages = activeConversation.messages || [];
-    if (serverMessages.length === 0) {
-      // An empty conversation (e.g. a row left behind by a failed send, or a
-      // freshly opened history item) must NOT wipe messages the user just sent.
-      if (!interactedRef.current) setMessages(GREETING());
-      return;
-    }
-    setMessages([
-      ...GREETING(),
-      ...serverMessagesToFrontend(serverMessages),
-    ]);
     interactedRef.current = false;
     setSettings((s) => ({
       ...s,
@@ -206,7 +203,16 @@ export function AIProvider({ children }) {
       level: activeConversation.level || s.level,
       teachingMode: activeConversation.teachingMode || s.teachingMode,
     }));
-  }, [activeConversation, isThinking]);
+
+    if (serverMessages.length === 0) {
+      setMessages(GREETING());
+      return;
+    }
+    setMessages([
+      ...GREETING(),
+      ...serverMessagesToFrontend(serverMessages),
+    ]);
+  }, [activeConversation]);
 
   /**
    * Flush the browser-side summarization queue.
@@ -313,7 +319,7 @@ export function AIProvider({ children }) {
           });
         }
 
-        if (finalMode !== 'text' && aiMessage.content && voice.support.tts) {
+        if (finalMode !== 'text' && aiMessage.content && voice.support.tts && voice.voiceEnabled) {
           voice.speakResponse(aiMessage.content, aiMessage.id);
         } else {
           voice.setIdle();
@@ -435,6 +441,7 @@ export function AIProvider({ children }) {
     pendingRetryRef.current = null;
     interactedRef.current = false;
     setSettings({ language: 'javascript', level: 'beginner', teachingMode: 'learn' });
+    setMessages(GREETING());
     newConversation();
   }, [voice, newConversation]);
 

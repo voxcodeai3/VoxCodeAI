@@ -166,21 +166,17 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
   }, [conversationId, sessionId]);
 
   const { voiceEnabled, speakResponse } = voice;
-  const speakIfEnabled = useCallback((text, messageId) => {
-    if (voiceEnabled && text) {
-      speakResponse(text, messageId);
-    }
-  }, [voiceEnabled, speakResponse]);
 
   useEffect(() => {
-    if (messages.length > 0 && voiceEnabled) {
-      const last = messages[messages.length - 1];
-      if (last.role === 'assistant' && last.id !== 'welcome' && !last.isError && !spokenRef.current.has(last.id)) {
-        spokenRef.current.add(last.id);
-        speakIfEnabled(last.content, last.id);
-      }
+    if (messages.length === 0) return;
+    const last = messages[messages.length - 1];
+    if (last.role === 'assistant' && last.id !== 'welcome' && !last.isError && !spokenRef.current.has(last.id)) {
+      // Mark the message as handled even while muted so unmuting later does
+      // not unexpectedly replay an older response. Only new replies speak.
+      spokenRef.current.add(last.id);
+      if (voiceEnabled) speakResponse(last.content, last.id);
     }
-  }, [messages, speakIfEnabled, voiceEnabled]);
+  }, [messages, speakResponse, voiceEnabled]);
 
   const sendMessage = useCallback(async (text) => {
     const msg = (text || '').trim();

@@ -69,8 +69,13 @@ export function VoiceProvider({ children }) {
   const audioStartedRef = useRef(false);
   const retriedRef = useRef(false);
   const beepCtxRef = useRef(null);
+  // Synchronous mirror of voiceEnabled so every TTS entry point can bail out
+  // immediately when the user mutes, without waiting for a React re-render.
+  const voiceEnabledRef = useRef(true);
   // Invalidates an in-flight chunked TTS chain when speech is interrupted.
   const speakTokenRef = useRef(0);
+  // Aborts pending /voice/tts chunk requests when speech stops or is muted.
+  const ttsAbortRef = useRef(null);
 
   // handler registered by AIContext — receives finalized voice transcripts
   const finalHandlerRef = useRef(null);
@@ -86,6 +91,18 @@ export function VoiceProvider({ children }) {
 
   const setFinalTranscriptHandler = useCallback((fn) => {
     finalHandlerRef.current = typeof fn === 'function' ? fn : null;
+  }, []);
+
+  const abortPendingTts = useCallback(() => {
+    const controller = ttsAbortRef.current;
+    ttsAbortRef.current = null;
+    if (controller) {
+      try {
+        controller.abort();
+      } catch {
+        /* noop */
+      }
+    }
   }, []);
 
   const ensureAudioGraph = useCallback(() => {
@@ -277,9 +294,10 @@ export function VoiceProvider({ children }) {
       return;
     }
 
+    speakTokenRef.current += 1; // kill any in-flight chunked TTS chain
+    abortPendingTts();
     browserTts.stop(); // never let speech synthesis overlap a listening session
     aiTts.stopAudio(); // an active <audio> element breaks recognition on iOS Safari
-    speakTokenRef.current += 1; // kill any in-flight chunked TTS chain
     setSpokenMessageId(null);
     setTranscript('');
     setErrorMessage('');
@@ -361,7 +379,7 @@ export function VoiceProvider({ children }) {
     };
 
     spawn();
-  }, [attachStream, finalizeSession, playReadyBeep]);
+  }, [abortPendingTts, attachStream, finalizeSession, playReadyBeep]);
 
   /** User taps stop — whatever was said so far becomes the user's message. */
   const stopListening = useCallback(() => {
@@ -375,21 +393,61 @@ export function VoiceProvider({ children }) {
 
   // ── text-to-speech lifecycle ────────────────────────────────────────────
 
+  function speakBrowser(content, messageId, token) {
+    if (token !== speakTokenRef.current || !voiceEnabledRef.current) return;
+    browserTts.speak(content, {
+      onStart: null,
+      onEnd: () => {
+        if (token !== speakTokenRef.current) return;
+        setSpokenMessageId(null);
+        setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
+      },
+      onError: () => {
+        if (token !== speakTokenRef.current) return;
+        setSpokenMessageId(null);
+        setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
+      },
+    });
+  }
+
   const speakResponse = useCallback(async (text, messageId = null) => {
-    if (!voiceEnabled) return; // muted — skip speech
-    const content = (text || '').trim();
-    if (!content) {
-      setInteractionState('idle');
+    // Muted — never start synthesis or leave a stale "speaking/thinking" state.
+    if (!voiceEnabledRef.current) {
+      setSpokenMessageId(null);
+      setInteractionState((s) => (s === 'speaking' || s === 'thinking' ? 'idle' : s));
       return;
     }
+    const content = (text || '').trim();
+    if (!content) {
+      setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
+      return;
+    }
+
+    // Stop any previous speech chain immediately before starting this one.
+    const token = ++speakTokenRef.current;
+    abortPendingTts();
+    aiTts.stopAudio();
+    browserTts.stop();
+    const abort = new AbortController();
+    ttsAbortRef.current = abort;
+
     setSpokenMessageId(messageId);
     setInteractionState('speaking');
-    const token = ++speakTokenRef.current;
+
+    const isCancelled = () =>
+      token !== speakTokenRef.current || !voiceEnabledRef.current || abort.signal.aborted;
 
     const finish = () => {
       if (token !== speakTokenRef.current) return;
+      if (ttsAbortRef.current === abort) ttsAbortRef.current = null;
       setSpokenMessageId(null);
       setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
+    };
+
+    const switchToBrowser = () => {
+      if (token !== speakTokenRef.current || !voiceEnabledRef.current) return;
+      abortPendingTts();
+      speakBrowser(content, messageId, token);
     };
 
     // Chunked playback: synthesize sentence-by-sentence with the next chunk
@@ -407,16 +465,17 @@ export function VoiceProvider({ children }) {
       };
 
       while (index < chunks.length) {
-        if (token !== speakTokenRef.current) {
+        if (isCancelled()) {
           abandon(prefetch);
           return;
         }
-        const urlPromise = prefetch || aiTts.fetchAiTts(chunks[index]);
+        const signal = abort.signal;
+        const urlPromise = prefetch || aiTts.fetchAiTts(chunks[index], { signal });
         prefetch =
-          index + 1 < chunks.length ? aiTts.fetchAiTts(chunks[index + 1]) : null;
+          index + 1 < chunks.length ? aiTts.fetchAiTts(chunks[index + 1], { signal }) : null;
         const url = await urlPromise;
         index += 1;
-        if (token !== speakTokenRef.current) {
+        if (isCancelled()) {
           if (url) URL.revokeObjectURL(url);
           abandon(prefetch);
           return;
@@ -425,17 +484,17 @@ export function VoiceProvider({ children }) {
           if (!heardAny) {
             // Provider failed on the very first chunk — browser fallback.
             abandon(prefetch);
-            speakBrowser(content, messageId);
+            switchToBrowser();
             return;
           }
           continue; // skip a failed middle chunk, keep the flow
         }
         const result = await aiTts.playAudio(url);
-        if (result === 'cancelled') return;
+        if (result === 'cancelled' || isCancelled()) return;
         if (result === 'ended') heardAny = true;
         if (result === 'error' && !heardAny) {
           abandon(prefetch);
-          speakBrowser(content, messageId);
+          switchToBrowser();
           return;
         }
       }
@@ -444,41 +503,28 @@ export function VoiceProvider({ children }) {
     }
 
     // Fallback to browser TTS
-    speakBrowser(content, messageId);
-  }, [voiceEnabled, aiTtsAvailable]);
-
-  function speakBrowser(content, messageId) {
-    browserTts.speak(content, {
-      onStart: null,
-      onEnd: () => {
-        setSpokenMessageId(null);
-        setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
-      },
-      onError: () => {
-        setSpokenMessageId(null);
-        setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
-      },
-    });
-  }
+    switchToBrowser();
+  }, [aiTtsAvailable, abortPendingTts]);
 
   const stopSpeaking = useCallback(() => {
     speakTokenRef.current += 1;
+    abortPendingTts();
     aiTts.stopAudio();
     browserTts.stop();
     setSpokenMessageId(null);
     setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
-  }, []);
+  }, [abortPendingTts]);
 
   const toggleVoice = useCallback(() => {
-    setVoiceEnabled((prev) => {
-      if (prev) {
-        speakTokenRef.current += 1;
-        aiTts.stopAudio();
-        browserTts.stop();
-      }
-      return !prev;
-    });
-  }, []);
+    const nextEnabled = !voiceEnabledRef.current;
+    voiceEnabledRef.current = nextEnabled;
+    setVoiceEnabled(nextEnabled);
+    if (!nextEnabled) {
+      // Mute is a full stop: cancel pending TTS fetches, stop audio, and clear
+      // any speaking state instead of leaving the voice agent running.
+      stopSpeaking();
+    }
+  }, [stopSpeaking]);
 
   // ── state transitions driven by AIContext ───────────────────────────────
   const setThinking = useCallback(() => setInteractionState('thinking'), []);
@@ -500,6 +546,7 @@ export function VoiceProvider({ children }) {
       }
       recognizerRef.current = null;
       speakTokenRef.current += 1;
+      abortPendingTts();
       aiTts.stopAudio();
       browserTts.stop();
       loopingRef.current = false;
@@ -517,7 +564,7 @@ export function VoiceProvider({ children }) {
       }
       beepCtxRef.current = null;
     },
-    [detachStream],
+    [abortPendingTts, detachStream],
   );
 
   const value = useMemo(() => {

@@ -250,6 +250,9 @@ export function InterviewProvider({ children }) {
 
   /** Retake an interview with the same config. */
   const retakeInterview = useCallback(async (originalSession) => {
+    stopTimer();
+    setLoading(true);
+    setError(null);
     try {
       const { data } = await api.post('/interviews', {
         type: originalSession.type,
@@ -261,13 +264,20 @@ export function InterviewProvider({ children }) {
       setSession(data.session);
       setShowResults(false);
       setShowConfig(false);
-      setInterviewState('idle');
+      setTimeRemaining(null);
+      // Auto-start the fresh interview so Retake does not stop at an empty
+      // "Begin Interview" screen.
+      setInterviewState('starting');
+      startTimer(data.session);
       return data.session;
     } catch (err) {
       console.error('Failed to retake interview:', err);
+      setError(err?.response?.data?.message || 'Failed to retake interview. Please try again.');
       throw err;
+    } finally {
+      setLoading(false);
     }
-  }, []);
+  }, [startTimer, stopTimer]);
 
   const value = useMemo(() => ({
     session, interviewState, setInterviewState,
