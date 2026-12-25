@@ -19,6 +19,7 @@ import LearningDashboard from "./pages/LearningDashboard";
 import Projects from "./pages/Projects";
 import OAuthCallback from "./pages/OAuthCallback";
 import AuthLoading from "./components/AuthLoading";
+import LoadingScreen from "./components/LoadingScreen";
 import LearnPage from "./components/learn/ai-first/LearnPage";
 import LearningPaths from "./pages/LearningPaths";
 import LearningPathDetail from "./pages/LearningPathDetail";
@@ -28,20 +29,7 @@ import Admin from "./pages/Admin";
 import MiniQuizPage from "./pages/MiniQuizPage";
 
 function MaintenanceScreen() {
-  return (
-    <div className="min-h-screen bg-[#010208] flex items-center justify-center p-4">
-      <div className="max-w-md w-full rounded-2xl border border-amber-400/15 bg-amber-500/[0.04] p-8 text-center">
-        <div className="h-12 w-12 rounded-xl bg-amber-500/10 border border-amber-400/20 flex items-center justify-center mx-auto mb-4">
-          <span className="text-amber-300 text-xl">🛠</span>
-        </div>
-        <h2 className="text-white font-semibold mb-2">Maintenance Mode</h2>
-        <p className="text-white/50 text-sm leading-relaxed">
-          VoxCode is temporarily unavailable for maintenance. Please try again
-          later.
-        </p>
-      </div>
-    </div>
-  );
+  return <LoadingScreen variant="maintenance" />;
 }
 
 // Full-screen loading overlay shown ONLY while the backend is activating
@@ -56,22 +44,7 @@ function BackendStartingOverlay() {
 
   if (!starting) return null;
 
-  return (
-    <div className="fixed inset-0 z-[9999] bg-[#010208] flex flex-col items-center justify-center gap-5 p-4">
-      <div className="h-14 w-14 rounded-2xl border border-cyan-400/25 bg-cyan-500/10 flex items-center justify-center">
-        <span className="animate-spin text-cyan-300 text-2xl">↻</span>
-      </div>
-      <div className="text-center">
-        <h2 className="text-white font-semibold text-lg mb-1">
-          Waking up the server…
-        </h2>
-        <p className="text-white/50 text-sm max-w-xs leading-relaxed">
-          VoxCode is starting after being idle. This usually takes a few
-          seconds.
-        </p>
-      </div>
-    </div>
-  );
+  return <LoadingScreen variant="cold-start" />;
 }
 
 function ProtectedRoute({ children }) {
