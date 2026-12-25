@@ -393,16 +393,23 @@ export function VoiceProvider({ children }) {
 
   // ── text-to-speech lifecycle ────────────────────────────────────────────
 
-  function speakBrowser(content, messageId, token) {
-    if (token !== speakTokenRef.current || !voiceEnabledRef.current) return;
+  function speakBrowser(content, messageId, token, notifyStart) {
+    if (token !== speakTokenRef.current || !voiceEnabledRef.current) {
+      notifyStart();
+      return;
+    }
     browserTts.speak(content, {
-      onStart: null,
+      onStart: notifyStart,
       onEnd: () => {
+        // If speech ended/cancelled before its first onStart, show the text
+        // anyway so the reply is never lost.
+        notifyStart();
         if (token !== speakTokenRef.current) return;
         setSpokenMessageId(null);
         setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
       },
       onError: () => {
+        notifyStart();
         if (token !== speakTokenRef.current) return;
         setSpokenMessageId(null);
         setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
@@ -410,15 +417,29 @@ export function VoiceProvider({ children }) {
     });
   }
 
-  const speakResponse = useCallback(async (text, messageId = null) => {
+  /**
+   * Speak an AI response. `options.onStart` fires once when audio playback
+   * actually starts, or immediately if speech cannot/cancelled before it
+   * starts — callers use it to reveal the text in sync with the voice.
+   */
+  const speakResponse = useCallback(async (text, messageId = null, { onStart } = {}) => {
+    let revealed = false;
+    const notifyStart = () => {
+      if (revealed) return;
+      revealed = true;
+      onStart?.();
+    };
+
     // Muted — never start synthesis or leave a stale "speaking/thinking" state.
     if (!voiceEnabledRef.current) {
+      notifyStart();
       setSpokenMessageId(null);
       setInteractionState((s) => (s === 'speaking' || s === 'thinking' ? 'idle' : s));
       return;
     }
     const content = (text || '').trim();
     if (!content) {
+      notifyStart();
       setInteractionState((s) => (s === 'speaking' ? 'idle' : s));
       return;
     }
@@ -445,9 +466,12 @@ export function VoiceProvider({ children }) {
     };
 
     const switchToBrowser = () => {
-      if (token !== speakTokenRef.current || !voiceEnabledRef.current) return;
+      if (token !== speakTokenRef.current || !voiceEnabledRef.current) {
+        notifyStart();
+        return;
+      }
       abortPendingTts();
-      speakBrowser(content, messageId, token);
+      speakBrowser(content, messageId, token, notifyStart);
     };
 
     // Chunked playback: synthesize sentence-by-sentence with the next chunk
@@ -467,6 +491,7 @@ export function VoiceProvider({ children }) {
       while (index < chunks.length) {
         if (isCancelled()) {
           abandon(prefetch);
+          notifyStart();
           return;
         }
         const signal = abort.signal;
@@ -478,6 +503,7 @@ export function VoiceProvider({ children }) {
         if (isCancelled()) {
           if (url) URL.revokeObjectURL(url);
           abandon(prefetch);
+          notifyStart();
           return;
         }
         if (!url) {
@@ -489,8 +515,11 @@ export function VoiceProvider({ children }) {
           }
           continue; // skip a failed middle chunk, keep the flow
         }
-        const result = await aiTts.playAudio(url);
-        if (result === 'cancelled' || isCancelled()) return;
+        const result = await aiTts.playAudio(url, { onStart: notifyStart });
+        if (result === 'cancelled' || isCancelled()) {
+          notifyStart();
+          return;
+        }
         if (result === 'ended') heardAny = true;
         if (result === 'error' && !heardAny) {
           abandon(prefetch);
@@ -499,6 +528,7 @@ export function VoiceProvider({ children }) {
         }
       }
       finish();
+      notifyStart();
       return;
     }
 

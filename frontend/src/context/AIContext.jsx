@@ -294,7 +294,11 @@ export function AIProvider({ children }) {
           avatar: null,
           modality: finalMode,
         };
-        setMessages((prev) => [...prev, aiMessage]);
+        const revealAiMessage = () => {
+          setMessages((prev) =>
+            prev.some((m) => m.id === aiMessage.id) ? prev : [...prev, aiMessage],
+          );
+        };
         setIsThinking(false);
         setHasFailedAttempt(false);
         pendingRetryRef.current = null;
@@ -320,8 +324,11 @@ export function AIProvider({ children }) {
         }
 
         if (finalMode !== 'text' && aiMessage.content && voice.support.tts && voice.voiceEnabled) {
-          voice.speakResponse(aiMessage.content, aiMessage.id);
+          // Reveal the text only when speech playback begins so text and voice
+          // appear together (no period where text is visible before audio).
+          voice.speakResponse(aiMessage.content, aiMessage.id, { onStart: revealAiMessage });
         } else {
+          revealAiMessage();
           voice.setIdle();
         }
       } catch (error) {

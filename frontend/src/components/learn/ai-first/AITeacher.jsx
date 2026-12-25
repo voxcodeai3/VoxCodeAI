@@ -77,6 +77,9 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
   const spokenRef = useRef(new Set());
   // Guards the one-time auto-start of teaching for a freshly created session.
   const autoStartedRef = useRef(null);
+  // Tracks which session the current messages belong to so switching sessions
+  // (e.g. another learning path) never leaks the previous conversation.
+  const loadedSessionRef = useRef(null);
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -123,6 +126,22 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
   useEffect(() => {
     let cancelled = false;
     async function init() {
+      if (!sessionId) {
+        loadedSessionRef.current = null;
+        setMessages([]);
+        return;
+      }
+
+      // Session changed (e.g. another learning path): wipe the previous
+      // path's messages and auto-speak bookkeeping before loading this
+      // session's own dedicated-history conversation.
+      if (loadedSessionRef.current !== sessionId) {
+        loadedSessionRef.current = sessionId;
+        spokenRef.current = new Set();
+        autoStartedRef.current = null;
+        setMessages([]);
+      }
+
       if (!session) return;
 
       // Try to load previous conversation history first. The api client's
@@ -130,8 +149,9 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
       if (conversationId) {
         try {
           const { data } = await api.get(`/conversations/${conversationId}`);
+          if (cancelled) return;
           const serverMessages = data.messages || [];
-          if (!cancelled && serverMessages.length > 0) {
+          if (serverMessages.length > 0) {
             const loaded = serverMessages.map((m, i) => ({
               id: `h-${i}-${m.at}-${m.role}`,
               role: m.role,
@@ -147,7 +167,9 @@ export default function AITeacher({ sessionId, session, onStateChange, onMessage
             return; // history loaded — do not show welcome
           }
         } catch (err) {
-          console.error('Failed to load teaching history:', err.message);
+          if (!cancelled) {
+            console.error('Failed to load teaching history:', err.message);
+          }
         }
       }
 

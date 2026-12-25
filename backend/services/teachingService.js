@@ -359,6 +359,50 @@ async function updateMemoryAfterTurn(userId, session, teachingState) {
   } catch {}
 }
 
+/**
+ * Make the session's learning path the user's active path in LearningMemory.
+ * Called when a session is resumed/selected so switching paths persists across
+ * reloads (and `/roadmap/current` always reflects the path the user is viewing).
+ */
+async function syncActivePathMemory(userId, session) {
+  try {
+    const pathId = session.learningPath?._id || session.learningPath;
+    if (!pathId) return;
+    const stageId = session.stage?._id || session.stage;
+    const topicId = session.topic?._id || session.topic;
+    const [mem, path] = await Promise.all([
+      LearningMemory.findOrCreate(userId),
+      LearningPath.findById(pathId).select("title").lean(),
+    ]);
+    mem.activeLearningPath = pathId;
+    mem.activeLearningGoal = {
+      type: "learning_path",
+      learningPath: pathId,
+      name: path?.title || mem.activeLearningGoal?.name || "",
+    };
+    if (stageId) mem.currentStage = stageId;
+    if (topicId) mem.currentTopic = topicId;
+    mem.learningSession = {
+      ...(mem.learningSession?.toObject?.() || mem.learningSession || {}),
+      status: session.status || "active",
+      teachingState: session.teachingState || "teaching",
+      suggestedAction:
+        mem.learningSession?.suggestedAction || "continue_explanation",
+      lastActivity: new Date(),
+      learningPath: pathId,
+      stage: stageId,
+      topic: topicId,
+      interactionCount: session.interactionCount || 0,
+      checksPassed: session.checksPassed || 0,
+    };
+    mem.lastActivity = new Date();
+    mem.lastOpenedAt = new Date();
+    await mem.save();
+  } catch (err) {
+    console.error("syncActivePathMemory failed:", err.message);
+  }
+}
+
 async function loadSessionContext(userId, session) {
   const [path, roadmap, mem] = await Promise.all([
     LearningPath.findById(session.learningPath).lean(),
@@ -833,6 +877,7 @@ async function getOrCreateSession(userId, learningPathId, topicId) {
     ensurePlan(session, flatTopics);
     syncCurrentTopic(session);
     await session.save();
+    await syncActivePathMemory(userId, session);
     return session;
   }
 
@@ -1191,6 +1236,7 @@ module.exports = {
   processMessage,
   completeTopic,
   ensureConversationLink,
+  syncActivePathMemory,
   // New curriculum-driven teaching flow
   teachNextTopic,
   submitAnswer,

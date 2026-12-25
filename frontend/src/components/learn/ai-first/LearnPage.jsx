@@ -76,6 +76,7 @@ export default function LearnPage() {
 
       {view === 'learning' && activePathId && (
         <LearningExperience
+          key={activePathId}
           pathId={activePathId}
           onSwitchPath={handleSwitchPath}
         />

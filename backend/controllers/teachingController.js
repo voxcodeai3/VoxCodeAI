@@ -2,7 +2,7 @@ const mongoose = require("mongoose");
 const TeachingSession = require("../models/TeachingSession");
 const LearningMemory = require("../models/LearningMemory");
 const { buildLearningRoadmap, getPosition, getNextTopic } = require("../services/roadmapService");
-const { getOrCreateSession, processMessage, completeTopic, ensureConversationLink, teachNextTopic, handleMessage, ensureSessionPlanLoaded } = require("../services/teachingService");
+const { getOrCreateSession, processMessage, completeTopic, ensureConversationLink, syncActivePathMemory, teachNextTopic, handleMessage, ensureSessionPlanLoaded } = require("../services/teachingService");
 
 function isValidId(id) {
   return id && mongoose.Types.ObjectId.isValid(id);
@@ -58,10 +58,20 @@ exports.startSession = async (req, res) => {
 };
 
 // GET /api/learning/teaching/session/current
+// Optional ?pathId= (or ?learningPathId=) scopes the lookup to one learning
+// path so switching paths never resumes another path's session/conversation.
 exports.getCurrentSession = async (req, res) => {
   try {
     const userId = req.user.id;
-    const session = await TeachingSession.findOne({ user: userId, status: "active" })
+    const requestedPathId =
+      req.query?.pathId || req.query?.learningPathId || null;
+    if (requestedPathId && !isValidId(requestedPathId)) {
+      return res.status(400).json({ message: "Invalid pathId" });
+    }
+    const query = { user: userId, status: "active" };
+    if (requestedPathId) query.learningPath = requestedPathId;
+
+    const session = await TeachingSession.findOne(query)
       .sort({ updatedAt: -1 })
       .populate("learningPath", "title slug category")
       .populate("stage", "title slug level")
@@ -79,6 +89,10 @@ exports.getCurrentSession = async (req, res) => {
       await ensureSessionPlanLoaded(session);
     } catch (e) {
       console.error("ensureSessionPlanLoaded failed:", e.message);
+    }
+    // Selecting/reloading a path makes it the active path in memory.
+    if (requestedPathId) {
+      await syncActivePathMemory(userId, session);
     }
     // Also return roadmap position for context
     let position = null;

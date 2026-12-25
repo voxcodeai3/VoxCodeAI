@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Loader2, ArrowLeft, ArrowRight, BookOpen, Code2, CheckCircle2, RotateCcw, ChevronLeft } from 'lucide-react';
 import api from '../../../services/api';
 import learningApi from '../../../services/learningApi';
@@ -29,33 +29,62 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
   // Latest topic the AI is teaching, kept in sync from session summaries so
   // the header / roadmap highlight never lag behind the lesson.
   const [lastTopicInfo, setLastTopicInfo] = useState(null);
+  // Ignores responses from an older path load when the path changes mid-fetch.
+  const loadSeqRef = useRef(0);
 
   const loadData = useCallback(async () => {
     if (!pathId) return;
+    const seq = ++loadSeqRef.current;
+    const isCurrent = () => seq === loadSeqRef.current;
     setLoading(true);
     setError(null);
+    // Never keep a previous path's session/conversation on screen while the
+    // selected path's own session and chat history are being resolved.
+    setSession(null);
+    setSessionId(null);
+    setPosition(null);
+    setLastTopicInfo(null);
+    setTeachingState('teaching');
     try {
       const [roadmapRes, summaryRes, reviewRes, currentRes] = await Promise.all([
         api.get(`/learning/paths/${pathId}/roadmap`),
         getProgressSummary(pathId).catch(() => null),
         getReview(pathId).catch(() => []),
-        api.get('/learning/teaching/session/current'),
+        // Scope the active-session lookup to THIS path so switching paths
+        // resumes this path's own dedicated conversation instead of the last
+        // path session/conversation.
+        api.get('/learning/teaching/session/current', { params: { pathId } }),
       ]);
+      if (!isCurrent()) return;
 
       setRoadmap(roadmapRes.data);
       setSummary(summaryRes);
       setReviewItems(reviewRes || []);
 
-      if (currentRes.data.hasActive && currentRes.data.session) {
-        setSession(currentRes.data.session);
-        setSessionId(currentRes.data.session._id);
+      const activeSession = currentRes.data?.session;
+      const activePathId =
+        activeSession?.learningPath?._id || activeSession?.learningPath;
+      const sessionMatchesPath =
+        Boolean(activeSession) &&
+        (!activePathId || String(activePathId) === String(pathId));
+
+      if (currentRes.data?.hasActive && sessionMatchesPath) {
+        setSession(activeSession);
+        setSessionId(activeSession._id);
         setPosition(currentRes.data.position);
-        setTeachingState(currentRes.data.session.teachingState || 'teaching');
+        setTeachingState(activeSession.teachingState || 'teaching');
+        if (activeSession.currentTopicHeading) {
+          setLastTopicInfo({
+            id: activeSession.currentTopicId,
+            title: activeSession.currentTopicHeading,
+          });
+        }
       } else {
-        // No active session — resolve the saved position (the position endpoint
-        // falls back to the student's stored currentTopic) and start one there,
-        // or at the first roadmap topic when nothing is saved yet.
+        // No active session for this path — resolve the saved position (the
+        // position endpoint falls back to the student's stored currentTopic)
+        // and start one there, or at the first roadmap topic.
         const posRes = await api.get(`/learning/paths/${pathId}/position`).catch(() => null);
+        if (!isCurrent()) return;
         const firstTopic = roadmapRes.data.stages?.find(s => s.topics?.length)?.topics?.[0];
         const topicId = posRes?.data?.current?.id || firstTopic?.id;
         if (topicId) {
@@ -63,6 +92,7 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
             learningPathId: pathId,
             topicId,
           });
+          if (!isCurrent()) return;
           setSession(sessRes.data.session);
           setSessionId(sessRes.data.session._id);
           setPosition(sessRes.data.position || posRes?.data || null);
@@ -70,9 +100,11 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
         }
       }
     } catch (err) {
-      setError('Failed to load learning data. Please try again.');
+      if (isCurrent()) {
+        setError('Failed to load learning data. Please try again.');
+      }
     }
-    setLoading(false);
+    if (isCurrent()) setLoading(false);
   }, [pathId]);
 
   useEffect(() => { loadData(); }, [loadData]);
@@ -347,6 +379,7 @@ export default function LearningExperience({ pathId, onSwitchPath }) {
               <div className="h-full flex flex-col">
                 <div className="flex-1 min-h-0">
                   <AITeacher
+                    key={sessionId}
                     sessionId={sessionId}
                     session={session}
                     onStateChange={handleStateChange}

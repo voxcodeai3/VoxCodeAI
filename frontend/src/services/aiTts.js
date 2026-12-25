@@ -32,14 +32,22 @@ export async function fetchAiTts(text, { voice, speed, signal } = {}) {
 /**
  * Play audio from a URL.
  * Resolves 'ended' | 'error' | 'cancelled' so callers can chain chunks.
- * onEnd/onError callbacks are kept for compatibility.
+ * onStart fires once when playback actually begins (used to reveal the text
+ * in sync with the voice); onEnd/onError callbacks are kept for compatibility.
  */
-export function playAudio(url, { onEnd, onError } = {}) {
+export function playAudio(url, { onStart, onEnd, onError } = {}) {
   stopAudio();
   const token = ++currentToken;
 
   return new Promise((resolve) => {
     activeResolve = resolve;
+    let started = false;
+
+    const notifyStart = () => {
+      if (started || currentToken !== token) return;
+      started = true;
+      onStart?.();
+    };
 
     const settle = (result, cb) => {
       if (activeResolve === resolve) activeResolve = null;
@@ -49,6 +57,8 @@ export function playAudio(url, { onEnd, onError } = {}) {
 
     const audio = new Audio(url);
     currentAudio = audio;
+
+    audio.onplaying = notifyStart;
 
     audio.onended = () => {
       if (currentToken !== token) {
@@ -70,7 +80,7 @@ export function playAudio(url, { onEnd, onError } = {}) {
       settle('error', onError);
     };
 
-    audio.play().catch(() => {
+    audio.play().then(notifyStart).catch(() => {
       if (currentToken !== token) {
         settle('cancelled');
         return;
