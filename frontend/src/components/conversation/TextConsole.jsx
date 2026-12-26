@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Maximize, Minus, X, MessageCircle, Microchip, Trash2, BookOpen, Mic, Volume2, VolumeX, MoreVertical, User } from 'lucide-react';
+import { Maximize, Minus, X, MessageCircle, Microchip, Trash2, BookOpen, Mic, Volume2, VolumeX, MoreVertical } from 'lucide-react';
 import ConversationPanel from './ConversationPanel';
 import MessageComposer from './MessageComposer';
 import Tooltip from '../ui/Tooltip';
@@ -25,7 +25,7 @@ function MenuItem({ icon: Icon, label, onSelect, danger = false }) {
   );
 }
 
-function TextConsole({ expanded = false, onOpenProfile }) {
+function TextConsole({ expanded = false }) {
   const [isExpanded, setIsExpanded] = useState(expanded);
   const [isLearningOpen, setIsLearningOpen] = useState(false);
   const [isInterviewOpen, setIsInterviewOpen] = useState(false);
@@ -113,19 +113,6 @@ function TextConsole({ expanded = false, onOpenProfile }) {
               <Maximize className="h-4 w-4 text-cyan-300 transition-transform duration-300 group-hover:rotate-90" />
             </div>
           </button>
-          {onOpenProfile && (
-            <Tooltip label="Profile" side="left">
-              <button
-                type="button"
-                onClick={onOpenProfile}
-                aria-label="Learning profile"
-                className="flex items-center gap-2 rounded-full border border-cyan-400/20 bg-[#040a14]/80 px-3.5 py-2 text-xs text-cyan-200 backdrop-blur-2xl transition-all duration-300 hover:border-cyan-300/50 hover:bg-white/[0.06] hover:text-white active:scale-95"
-              >
-                <User className="h-3.5 w-3.5" />
-                <span>Profile</span>
-              </button>
-            </Tooltip>
-          )}
         </div>
       )}
       {isExpanded && (
@@ -263,7 +250,7 @@ function TextConsole({ expanded = false, onOpenProfile }) {
               isTyping={isThinking}
             />
           </div>
-          <MessageComposer onOpenProfile={onOpenProfile} />
+          <MessageComposer />
         </div>
       )}
 

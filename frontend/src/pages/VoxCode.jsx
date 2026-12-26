@@ -8,6 +8,7 @@ import {
   BookOpen,
   Volume2,
   VolumeX,
+  User,
 } from "lucide-react";
 import VoiceWeave from "../components/voice/VoiceWeave";
 import HorizontalWaveform from "../components/voice/HorizontalWaveform";
@@ -267,9 +268,19 @@ export default function VoxCode() {
         </p>
       </header>
 
-      {/* ── history (left) ── */}
-      <div className="absolute left-3 top-3 z-30 flex items-center gap-2 sm:left-4 sm:top-4">
+      {/* ── history + profile (left, stacked vertically) ── */}
+      <div className="absolute left-3 top-3 z-30 flex flex-col items-start gap-2 sm:left-4 sm:top-4">
         <HistoryButton onClick={() => setIsHistoryOpen(true)} />
+        <Tooltip label="Profile" side="right">
+          <button
+            type="button"
+            onClick={() => setIsProfileOpen(true)}
+            aria-label="Learning profile"
+            className="rounded-full border border-[#305080]/40 bg-[#050814]/60 p-2.5 text-[#60a0e0]/70 backdrop-blur-md transition-all duration-300 hover:border-[#5080c0]/60 hover:text-[#80c0ff] hover:shadow-[0_0_20px_-4px_rgba(50,100,200,0.35)] active:scale-95"
+          >
+            <User className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
       </div>
 
       {/* ── voice output toggle ── */}
@@ -491,9 +502,7 @@ export default function VoxCode() {
         />
       </main>
 
-      {!isWorkspaceOpen && (
-        <TextConsole onOpenProfile={() => setIsProfileOpen(true)} />
-      )}
+      {!isWorkspaceOpen && <TextConsole />}
 
       {/* Bottom-left buttons — hidden on small screens (they live in the
           history menu's Navigate dropdown there instead) */}
