@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Mic, MicOff, Send } from 'lucide-react';
+import { Mic, MicOff, Send, User } from 'lucide-react';
 import { useVoice } from '../../context/VoiceContext';
 import { useAI } from '../../context/AIContext';
+import Tooltip from '../ui/Tooltip';
 
-function MessageComposer({ onSend }) {
+function MessageComposer({ onSend, onOpenProfile }) {
   const [message, setMessage] = useState('');
   const {
     isListening,
@@ -67,6 +68,18 @@ function MessageComposer({ onSend }) {
         rows={1}
         className="flex-1 min-h-[44px] resize-none bg-transparent border-none text-white text-sm placeholder-text-cyan-400/50 focus:outline-none focus:ring-0"
       />
+      {onOpenProfile && (
+        <Tooltip label="Profile" side="top" align="end">
+          <button
+            type="button"
+            onClick={onOpenProfile}
+            className="transition-colors"
+            aria-label="Learning profile"
+          >
+            <User className="h-5 w-5 text-cyan-400/50 hover:text-cyan-400 transition-colors" />
+          </button>
+        </Tooltip>
+      )}
       <button
         type="button"
         onClick={handleSend}

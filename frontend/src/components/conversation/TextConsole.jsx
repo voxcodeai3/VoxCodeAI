@@ -25,7 +25,7 @@ function MenuItem({ icon: Icon, label, onSelect, danger = false }) {
   );
 }
 
-function TextConsole({ expanded = false }) {
+function TextConsole({ expanded = false, onOpenProfile }) {
   const [isExpanded, setIsExpanded] = useState(expanded);
   const [isLearningOpen, setIsLearningOpen] = useState(false);
   const [isInterviewOpen, setIsInterviewOpen] = useState(false);
@@ -174,7 +174,7 @@ function TextConsole({ expanded = false }) {
                   </button>
                 </Tooltip>
               </div>
-              {/* Mobile: interview, voice, practice, profile and clear live in a dropdown */}
+              {/* Mobile: interview, voice, practice and clear live in a dropdown */}
               <div className="md:hidden">
                 <Tooltip label="Console options" align="end">
                   <button
@@ -250,7 +250,7 @@ function TextConsole({ expanded = false }) {
               isTyping={isThinking}
             />
           </div>
-          <MessageComposer />
+          <MessageComposer onOpenProfile={onOpenProfile} />
         </div>
       )}
 

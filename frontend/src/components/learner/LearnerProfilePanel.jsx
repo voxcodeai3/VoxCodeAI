@@ -1,6 +1,17 @@
 import { useState, useEffect } from 'react';
-import { X, User, Plus, Check, LogOut } from 'lucide-react';
+import { X, User, Plus, Check, LogOut, Mail, Pencil, ChevronDown } from 'lucide-react';
 import { useLearnerProfile } from '../../context/LearnerProfileContext';
+import { useAuth } from '../../context/AuthContext';
+
+function getInitials(name, email) {
+  const source = (name || email || '').trim();
+  if (!source) return 'U';
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return (parts[0][0] + parts[1][0]).toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
 
 const LEVELS = ['beginner', 'intermediate', 'advanced'];
 
@@ -83,9 +94,11 @@ function TagInput({ value = [], onChange, placeholder, max = 10 }) {
 
 function LearnerProfilePanel({ isOpen, onClose, onLogout }) {
   const { profile, updateProfile } = useLearnerProfile();
+  const { user } = useAuth();
   const [form, setForm] = useState({});
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     if (isOpen && profile) {
@@ -99,6 +112,7 @@ function LearnerProfilePanel({ isOpen, onClose, onLogout }) {
         preferredTeachingStyle: profile.preferredTeachingStyle || null,
       });
       setSaved(false);
+      setEditing(false);
     }
   }, [isOpen, profile]);
 
@@ -164,9 +178,43 @@ function LearnerProfilePanel({ isOpen, onClose, onLogout }) {
         </div>
 
         {/* Content */}
-        <div className="flex-1 overflow-y-auto p-6 space-y-6">
+        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {/* Registered account */}
+          <div className="flex items-center gap-3.5 rounded-2xl border border-cyan-400/15 bg-cyan-400/[0.04] p-4">
+            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border border-cyan-400/25 bg-cyan-400/[0.1] text-sm font-semibold text-cyan-200">
+              {getInitials(user?.name, user?.email)}
+            </div>
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-white">
+                {user?.name || 'VoxCode Learner'}
+              </p>
+              <p className="mt-0.5 flex items-center gap-1.5 truncate text-xs text-white/45">
+                <Mail className="h-3 w-3 shrink-0 text-cyan-300/50" />
+                <span className="truncate">{user?.email || 'No email on file'}</span>
+              </p>
+            </div>
+          </div>
 
-          {/* Experience Level */}
+          {/* Collapsible Edit Profile section */}
+          <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-white/[0.02]">
+            <button
+              type="button"
+              onClick={() => setEditing((v) => !v)}
+              aria-expanded={editing}
+              className="flex w-full items-center justify-between px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
+            >
+              <span className="flex items-center gap-2 text-xs font-medium text-white/70">
+                <Pencil className="h-3.5 w-3.5 text-cyan-300/60" />
+                Edit Profile
+              </span>
+              <ChevronDown
+                className={`h-4 w-4 text-white/30 transition-transform duration-200 ${editing ? 'rotate-180' : ''}`}
+              />
+            </button>
+
+            {editing && (
+              <div className="space-y-5 border-t border-white/[0.06] p-4">
+                {/* Experience Level */}
           <div>
             <label className="block text-[10px] font-medium uppercase tracking-wider text-white/40 mb-2">
               Experience Level
@@ -276,30 +324,32 @@ function LearnerProfilePanel({ isOpen, onClose, onLogout }) {
               max={10}
             />
           </div>
-        </div>
 
-        {/* Footer */}
-        <div className="border-t border-white/[0.04] px-6 py-4 flex items-center justify-between">
-          <p className="text-[10px] text-white/20">
-            VoxCode also learns from your conversations automatically.
-          </p>
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={saving}
-            className="flex items-center gap-2 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.08] px-4 py-2 text-xs text-cyan-300 hover:bg-cyan-400/[0.15] transition-all disabled:opacity-50"
-          >
-            {saved ? (
-              <>
-                <Check className="h-3.5 w-3.5" />
-                Saved
-              </>
-            ) : saving ? (
-              'Saving...'
-            ) : (
-              'Save Profile'
+                <div className="flex items-center justify-between gap-3 border-t border-white/[0.04] pt-4">
+                  <p className="text-[10px] leading-relaxed text-white/20">
+                    VoxCode also learns from your conversations automatically.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={saving}
+                    className="flex shrink-0 items-center gap-2 rounded-xl border border-cyan-400/20 bg-cyan-400/[0.08] px-4 py-2 text-xs text-cyan-300 hover:bg-cyan-400/[0.15] transition-all disabled:opacity-50"
+                  >
+                    {saved ? (
+                      <>
+                        <Check className="h-3.5 w-3.5" />
+                        Saved
+                      </>
+                    ) : saving ? (
+                      'Saving...'
+                    ) : (
+                      'Save Profile'
+                    )}
+                  </button>
+                </div>
+              </div>
             )}
-          </button>
+          </div>
         </div>
       </div>
     </div>
