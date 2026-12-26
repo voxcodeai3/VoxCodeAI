@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { X, User, Plus, Check } from 'lucide-react';
+import { X, User, Plus, Check, LogOut } from 'lucide-react';
 import { useLearnerProfile } from '../../context/LearnerProfileContext';
 
 const LEVELS = ['beginner', 'intermediate', 'advanced'];
@@ -81,7 +81,7 @@ function TagInput({ value = [], onChange, placeholder, max = 10 }) {
   );
 }
 
-function LearnerProfilePanel({ isOpen, onClose }) {
+function LearnerProfilePanel({ isOpen, onClose, onLogout }) {
   const { profile, updateProfile } = useLearnerProfile();
   const [form, setForm] = useState({});
   const [saving, setSaving] = useState(false);
@@ -140,14 +140,27 @@ function LearnerProfilePanel({ isOpen, onClose }) {
               <p className="text-[10px] text-white/30">Customize how VoxCode teaches you</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-white/30 hover:text-white/60 transition-colors"
-            aria-label="Close"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-2">
+            {onLogout && (
+              <button
+                type="button"
+                onClick={onLogout}
+                className="flex items-center gap-1.5 rounded-lg border border-red-400/15 bg-red-400/[0.06] px-2.5 py-1.5 text-[11px] text-red-300/80 hover:border-red-400/30 hover:bg-red-400/[0.12] hover:text-red-300 transition-colors"
+                aria-label="Log out"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                Log out
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-white/30 hover:text-white/60 transition-colors"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Content */}

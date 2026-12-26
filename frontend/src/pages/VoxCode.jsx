@@ -3,12 +3,12 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Mic,
   Square,
-  LogOut,
   Code2,
   BarChart3,
   BookOpen,
   Volume2,
   VolumeX,
+  User,
 } from "lucide-react";
 import VoiceWeave from "../components/voice/VoiceWeave";
 import HorizontalWaveform from "../components/voice/HorizontalWaveform";
@@ -18,6 +18,8 @@ import TextConsole from "../components/conversation/TextConsole";
 import CodeWorkspace from "../components/editor/CodeWorkspace";
 import HistoryButton from "../components/history/HistoryButton";
 import HistoryDrawer from "../components/history/HistoryDrawer";
+import LearnerProfilePanel from "../components/learner/LearnerProfilePanel";
+import Tooltip from "../components/ui/Tooltip";
 import { useAuth } from "../context/AuthContext";
 import { useVoice } from "../context/VoiceContext";
 import { useAI } from "../context/AIContext";
@@ -143,6 +145,7 @@ export default function VoxCode() {
   const navigate = useNavigate();
   const [isWorkspaceOpen, setIsWorkspaceOpen] = useState(false);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const {
     interactionState,
     isListening,
@@ -265,39 +268,40 @@ export default function VoxCode() {
         </p>
       </header>
 
-      {/* ── history (left) ── */}
-      <div className="absolute left-3 top-3 z-30 sm:left-4 sm:top-4">
+      {/* ── history + profile (left) ── */}
+      <div className="absolute left-3 top-3 z-30 flex items-center gap-2 sm:left-4 sm:top-4">
         <HistoryButton onClick={() => setIsHistoryOpen(true)} />
+        <Tooltip label="Profile" align="start">
+          <button
+            type="button"
+            onClick={() => setIsProfileOpen(true)}
+            aria-label="Learning profile"
+            className="rounded-full border border-[#305080]/40 bg-[#050814]/60 p-2.5 text-[#60a0e0]/70 backdrop-blur-md transition-all duration-300 hover:border-[#5080c0]/60 hover:text-[#80c0ff] hover:shadow-[0_0_20px_-4px_rgba(50,100,200,0.35)] active:scale-95"
+          >
+            <User className="h-3.5 w-3.5" />
+          </button>
+        </Tooltip>
       </div>
 
       {/* ── voice output toggle ── */}
-      <button
-        type="button"
-        onClick={toggleVoiceOutput}
-        aria-label={voiceEnabled ? "Turn voice off" : "Turn voice on"}
-        title={
-          voiceEnabled
-            ? "Voice: ON — click to mute"
-            : "Voice: OFF — click to enable"
-        }
-        className={`absolute right-14 top-3 z-30 rounded-full border p-2 sm:right-16 sm:top-4 sm:p-2.5 backdrop-blur-md transition-all duration-300 active:scale-95 ${voiceEnabled ? "border-[#305080]/20 bg-[#050814]/50 text-[#60a0e0]/60 hover:border-[#5080c0]/40 hover:text-[#80c0ff]/80" : "border-amber-500/20 bg-amber-500/10 text-amber-400/60 hover:text-amber-400"}`}
+      <Tooltip
+        label={voiceEnabled ? "Mute voice" : "Enable voice"}
+        align="end"
+        className="absolute right-14 top-3 z-30 sm:right-16 sm:top-4"
       >
-        {voiceEnabled ? (
-          <Volume2 className="h-3.5 w-3.5" />
-        ) : (
-          <VolumeX className="h-3.5 w-3.5" />
-        )}
-      </button>
-
-      {/* ── logout (right) ── */}
-      <button
-        type="button"
-        onClick={logout}
-        aria-label="Logout"
-        className="absolute right-3 top-3 z-30 rounded-full border border-[#305080]/20 bg-[#050814]/50 p-2 text-[#60a0e0]/30 backdrop-blur-md transition-all duration-300 hover:border-[#5080c0]/40 hover:text-[#80c0ff]/80 hover:shadow-[0_0_20px_-4px_rgba(50,100,200,0.35)] active:scale-95 sm:right-4 sm:top-4 sm:p-2.5"
-      >
-        <LogOut className="h-3.5 w-3.5" />
-      </button>
+        <button
+          type="button"
+          onClick={toggleVoiceOutput}
+          aria-label={voiceEnabled ? "Turn voice off" : "Turn voice on"}
+          className={`rounded-full border p-2 sm:p-2.5 backdrop-blur-md transition-all duration-300 active:scale-95 ${voiceEnabled ? "border-[#305080]/20 bg-[#050814]/50 text-[#60a0e0]/60 hover:border-[#5080c0]/40 hover:text-[#80c0ff]/80" : "border-amber-500/20 bg-amber-500/10 text-amber-400/60 hover:text-amber-400"}`}
+        >
+          {voiceEnabled ? (
+            <Volume2 className="h-3.5 w-3.5" />
+          ) : (
+            <VolumeX className="h-3.5 w-3.5" />
+          )}
+        </button>
+      </Tooltip>
 
       <main className="relative z-10 flex h-full flex-col items-center justify-center px-4">
         {/* ═══ MAIN VISUALIZER — hero element, all layers share its center ═══ */}
@@ -532,6 +536,12 @@ export default function VoxCode() {
       <CodeWorkspace
         isOpen={isWorkspaceOpen}
         onClose={() => setIsWorkspaceOpen(false)}
+      />
+
+      <LearnerProfilePanel
+        isOpen={isProfileOpen}
+        onClose={() => setIsProfileOpen(false)}
+        onLogout={logout}
       />
 
       <HistoryDrawer

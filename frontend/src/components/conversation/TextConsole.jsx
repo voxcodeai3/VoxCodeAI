@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Maximize, Minus, X, MessageCircle, Microchip, Trash2, User, BookOpen, Mic, Volume2, VolumeX, MoreVertical } from 'lucide-react';
+import { Maximize, Minus, X, MessageCircle, Microchip, Trash2, BookOpen, Mic, Volume2, VolumeX, MoreVertical } from 'lucide-react';
 import ConversationPanel from './ConversationPanel';
 import MessageComposer from './MessageComposer';
+import Tooltip from '../ui/Tooltip';
 import { useAI } from '../../context/AIContext';
 import { useVoice } from '../../context/VoiceContext';
 import { useConversations } from '../../context/ConversationContext';
-import LearnerProfilePanel from '../learner/LearnerProfilePanel';
 import LearningWorkspace from '../learning/LearningWorkspace';
 import InterviewWorkspace from '../interview/InterviewWorkspace';
 import CodePractice from '../practice/CodePractice';
@@ -27,7 +27,6 @@ function MenuItem({ icon: Icon, label, onSelect, danger = false }) {
 
 function TextConsole({ expanded = false }) {
   const [isExpanded, setIsExpanded] = useState(expanded);
-  const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isLearningOpen, setIsLearningOpen] = useState(false);
   const [isInterviewOpen, setIsInterviewOpen] = useState(false);
   const [isPracticeOpen, setIsPracticeOpen] = useState(false);
@@ -134,58 +133,60 @@ function TextConsole({ expanded = false }) {
             <div className="relative flex items-center gap-1.5 sm:gap-3">
               {/* Desktop: every action directly visible */}
               <div className="hidden items-center gap-3 md:flex">
-                <button
-                  type="button"
-                  onClick={toggleVoice}
-                  aria-label={voiceEnabled ? 'Mute voice' : 'Enable voice'}
-                  title={voiceEnabled ? 'Voice: ON' : 'Voice: OFF'}
-                  className={`rounded-lg p-1.5 transition-colors ${voiceEnabled ? 'text-cyan-400/60 hover:text-cyan-400' : 'text-amber-400 hover:text-amber-300'}`}
-                >
-                  {voiceEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsInterviewOpen(true)}
-                  aria-label="Open interview"
-                  className="rounded-lg p-1.5 text-cyan-400/60 hover:text-cyan-400 transition-colors"
-                >
-                  <Mic className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={handlePracticeClick}
-                  aria-label="Open practice"
-                  className="rounded-lg p-1.5 text-cyan-400/60 hover:text-cyan-400 transition-colors"
-                >
-                  <BookOpen className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsProfileOpen(true)}
-                  aria-label="Learning profile"
-                  className="rounded-lg p-1.5 text-cyan-400/60 hover:text-cyan-400 transition-colors"
-                >
-                  <User className="h-4 w-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={clearConversation}
-                  aria-label="Clear conversation"
-                >
-                  <Trash2 className="h-4 w-4 text-cyan-400/60 hover:text-red-400 transition-colors" />
-                </button>
+                <Tooltip label={voiceEnabled ? 'Mute voice' : 'Enable voice'}>
+                  <button
+                    type="button"
+                    onClick={toggleVoice}
+                    aria-label={voiceEnabled ? 'Mute voice' : 'Enable voice'}
+                    className={`rounded-lg p-1.5 transition-colors ${voiceEnabled ? 'text-cyan-400/60 hover:text-cyan-400' : 'text-amber-400 hover:text-amber-300'}`}
+                  >
+                    {voiceEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
+                  </button>
+                </Tooltip>
+                <Tooltip label="Interview">
+                  <button
+                    type="button"
+                    onClick={() => setIsInterviewOpen(true)}
+                    aria-label="Open interview"
+                    className="rounded-lg p-1.5 text-cyan-400/60 hover:text-cyan-400 transition-colors"
+                  >
+                    <Mic className="h-4 w-4" />
+                  </button>
+                </Tooltip>
+                <Tooltip label="Practice">
+                  <button
+                    type="button"
+                    onClick={handlePracticeClick}
+                    aria-label="Open practice"
+                    className="rounded-lg p-1.5 text-cyan-400/60 hover:text-cyan-400 transition-colors"
+                  >
+                    <BookOpen className="h-4 w-4" />
+                  </button>
+                </Tooltip>
+                <Tooltip label="Clear chat">
+                  <button
+                    type="button"
+                    onClick={clearConversation}
+                    aria-label="Clear conversation"
+                    className="rounded-lg p-1.5 text-cyan-400/60 hover:text-red-400 transition-colors"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </Tooltip>
               </div>
               {/* Mobile: interview, voice, practice, profile and clear live in a dropdown */}
               <div className="md:hidden">
-                <button
-                  type="button"
-                  onClick={() => setIsMenuOpen((open) => !open)}
-                  aria-label="Console options"
-                  aria-expanded={isMenuOpen}
-                  className="rounded-lg p-1.5 text-cyan-400/60 hover:text-cyan-400 transition-colors"
-                >
-                  <MoreVertical className="h-4 w-4" />
-                </button>
+                <Tooltip label="Console options" align="end">
+                  <button
+                    type="button"
+                    onClick={() => setIsMenuOpen((open) => !open)}
+                    aria-label="Console options"
+                    aria-expanded={isMenuOpen}
+                    className="rounded-lg p-1.5 text-cyan-400/60 hover:text-cyan-400 transition-colors"
+                  >
+                    <MoreVertical className="h-4 w-4" />
+                  </button>
+                </Tooltip>
                 {isMenuOpen && (
                   <>
                     <button
@@ -212,11 +213,6 @@ function TextConsole({ expanded = false }) {
                         onSelect={selectMenuAction(handlePracticeClick)}
                       />
                       <MenuItem
-                        icon={User}
-                        label="Profile"
-                        onSelect={selectMenuAction(() => setIsProfileOpen(true))}
-                      />
-                      <MenuItem
                         icon={Trash2}
                         label="Clear chat"
                         danger
@@ -227,20 +223,24 @@ function TextConsole({ expanded = false }) {
                 )}
               </div>
               {/* Always visible, including on mobile: minimize + close */}
-              <button
-                type="button"
-                onClick={() => setIsExpanded(false)}
-                aria-label="Minimize console"
-              >
-                <Minus className="h-4 w-4 text-cyan-400/60 hover:text-cyan-400 transition-colors" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsExpanded(false)}
-                aria-label="Close console"
-              >
-                <X className="h-4 w-4 text-cyan-400/60 hover:text-red-400 transition-colors" />
-              </button>
+              <Tooltip label="Minimize console" align="end">
+                <button
+                  type="button"
+                  onClick={() => setIsExpanded(false)}
+                  aria-label="Minimize console"
+                >
+                  <Minus className="h-4 w-4 text-cyan-400/60 hover:text-cyan-400 transition-colors" />
+                </button>
+              </Tooltip>
+              <Tooltip label="Close console" align="end">
+                <button
+                  type="button"
+                  onClick={() => setIsExpanded(false)}
+                  aria-label="Close console"
+                >
+                  <X className="h-4 w-4 text-cyan-400/60 hover:text-red-400 transition-colors" />
+                </button>
+              </Tooltip>
             </div>
           </div>
           <div ref={scrollRef} className="flex-1 overflow-y-auto p-6">
@@ -254,10 +254,6 @@ function TextConsole({ expanded = false }) {
         </div>
       )}
 
-      <LearnerProfilePanel
-        isOpen={isProfileOpen}
-        onClose={() => setIsProfileOpen(false)}
-      />
       <LearningWorkspace
         isOpen={isLearningOpen}
         onClose={() => setIsLearningOpen(false)}
